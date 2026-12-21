@@ -9,7 +9,6 @@ from django.contrib.auth import authenticate, get_user_model, password_validatio
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
 from django.core import signing
-from django.core.mail import send_mail
 from django.core.signing import BadSignature, SignatureExpired
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -30,6 +29,7 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .emailing import send_account_email
 from .models import AccountProfile, AuditLog
 from .serializers import (
     AccountProfileSerializer,
@@ -98,7 +98,7 @@ def _verification_url(user):
 
 
 def _send_verification_email(user):
-    send_mail(
+    send_account_email(
         subject="Verify your AgriNest email",
         message=(
             f"Hello {_profile_for(user).full_name},\n\n"
@@ -106,9 +106,7 @@ def _send_verification_email(user):
             f"{_verification_url(user)}\n\n"
             "This link expires in 24 hours. If you did not create this account, you can ignore this message."
         ),
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[user.email],
-        fail_silently=False,
+        recipient=user.email,
     )
 
 
@@ -407,16 +405,14 @@ class ForgotPasswordView(APIView):
             })
             reset_url = f"{settings.FRONTEND_URL}/reset-password?{query}"
             try:
-                send_mail(
+                send_account_email(
                     subject="Reset your AgriNest password",
                     message=(
                         "A password reset was requested for your AgriNest account.\n\n"
                         f"Choose a new password here:\n{reset_url}\n\n"
                         "This link expires after one hour. If you did not request this, you can ignore this message."
                     ),
-                    from_email=settings.DEFAULT_FROM_EMAIL,
-                    recipient_list=[user.email],
-                    fail_silently=False,
+                    recipient=user.email,
                 )
             except (SMTPException, OSError):
                 logger.exception("Failed to send password reset email")

@@ -6,6 +6,8 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core import mail
 from django.test import TestCase
+from unittest.mock import MagicMock, patch
+import os
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken, UntypedToken
@@ -221,3 +223,19 @@ class AuthenticationApiTests(TestCase):
         user.refresh_from_db()
         self.assertEqual(user.first_name, "Priya")
         self.assertEqual(user.last_name, "Patel")
+
+    def test_send_account_email_uses_brevo_https_api_when_configured(self):
+        from .emailing import send_account_email
+
+        mock_resp = MagicMock()
+        mock_resp.status = 201
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+
+        with patch.dict(os.environ, {"BREVO_API_KEY": "xkeysib-test", "RESEND_API_KEY": ""}):
+            with patch("urllib.request.urlopen", return_value=mock_resp) as mock_open:
+                send_account_email("Verify", "Body text", "user@example.com")
+                self.assertEqual(mock_open.call_count, 1)
+                req = mock_open.call_args.args[0]
+                self.assertEqual(req.full_url, "https://api.brevo.com/v3/smtp/email")
+                self.assertEqual(req.get_header("Api-key"), "xkeysib-test")

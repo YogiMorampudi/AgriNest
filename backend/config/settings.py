@@ -274,10 +274,14 @@ if not DEBUG:
         raise ImproperlyConfigured(
             "FRONTEND_URL must be HTTPS and included in CORS_ALLOWED_ORIGINS and CSRF_TRUSTED_ORIGINS."
         )
-    if EMAIL_BACKEND != "django.core.mail.backends.smtp.EmailBackend":
-        raise ImproperlyConfigured("Production email must use the SMTP backend.")
-    if not EMAIL_HOST or not EMAIL_HOST_USER or not EMAIL_HOST_PASSWORD or not DEFAULT_FROM_EMAIL:
-        raise ImproperlyConfigured("SMTP credentials and DEFAULT_FROM_EMAIL are required in production.")
+    has_email_api = bool(os.getenv("RESEND_API_KEY", "").strip() or os.getenv("BREVO_API_KEY", "").strip())
+    if not has_email_api:
+        if EMAIL_BACKEND != "django.core.mail.backends.smtp.EmailBackend":
+            raise ImproperlyConfigured("Production email must use the SMTP backend or RESEND_API_KEY/BREVO_API_KEY.")
+        if not EMAIL_HOST or not EMAIL_HOST_USER or not EMAIL_HOST_PASSWORD:
+            raise ImproperlyConfigured("SMTP credentials (or RESEND_API_KEY/BREVO_API_KEY) are required in production.")
+    if not DEFAULT_FROM_EMAIL:
+        raise ImproperlyConfigured("DEFAULT_FROM_EMAIL is required in production.")
     if EMAIL_USE_TLS and EMAIL_USE_SSL:
         raise ImproperlyConfigured("EMAIL_USE_TLS and EMAIL_USE_SSL cannot both be enabled.")
 
