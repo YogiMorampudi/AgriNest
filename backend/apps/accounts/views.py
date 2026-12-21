@@ -29,7 +29,7 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .emailing import send_account_email
+from .emailing import EmailDeliveryError, send_account_email
 from .models import AccountProfile, AuditLog
 from .serializers import (
     AccountProfileSerializer,
@@ -194,8 +194,8 @@ class RegisterView(APIView):
                 _audit(request, AuditLog.Event.REGISTERED, user)
             try:
                 _send_verification_email(user)
-            except (SMTPException, OSError):
-                logger.exception("Failed to send verification email during registration")
+            except (EmailDeliveryError, SMTPException, OSError):
+                logger.error("Verification email delivery failed during registration (user_id=%s)", user.pk)
                 return Response(
                     {
                         "detail": (
@@ -370,8 +370,8 @@ class ResendVerificationView(APIView):
         if user and not _profile_for(user).email_verified:
             try:
                 _send_verification_email(user)
-            except (SMTPException, OSError):
-                logger.exception("Failed to resend verification email")
+            except (EmailDeliveryError, SMTPException, OSError):
+                logger.error("Verification email delivery failed during resend (user_id=%s)", user.pk)
                 return Response(
                     {"detail": "Verification email could not be sent right now. Please try again later."},
                     status=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -414,8 +414,8 @@ class ForgotPasswordView(APIView):
                     ),
                     recipient=user.email,
                 )
-            except (SMTPException, OSError):
-                logger.exception("Failed to send password reset email")
+            except (EmailDeliveryError, SMTPException, OSError):
+                logger.error("Password reset email delivery failed (user_id=%s)", user.pk)
                 return Response(
                     {"detail": "Password reset email could not be sent right now. Please try again later."},
                     status=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -225,17 +225,81 @@ class AuthenticationApiTests(TestCase):
         self.assertEqual(user.last_name, "Patel")
 
     def test_send_account_email_uses_brevo_https_api_when_configured(self):
-        from .emailing import send_account_email
+        import io
+        import json
+        import urllib.error
+        from .emailing import EmailConfigurationError, EmailDeliveryError, get_email_configuration_issues, send_account_email
 
         mock_resp = MagicMock()
         mock_resp.status = 201
         mock_resp.__enter__.return_value = mock_resp
         mock_resp.__exit__.return_value = False
 
-        with patch.dict(os.environ, {"BREVO_API_KEY": "xkeysib-test", "RESEND_API_KEY": ""}):
+        # Strips accidental surrounding quotes/whitespace and uses api-key (not Authorization)
+        with patch.dict(os.environ, {"BREVO_API_KEY": '  "xkeysib-test123456"  ', "RESEND_API_KEY": ""}):
             with patch("urllib.request.urlopen", return_value=mock_resp) as mock_open:
                 send_account_email("Verify", "Body text", "user@example.com")
                 self.assertEqual(mock_open.call_count, 1)
                 req = mock_open.call_args.args[0]
                 self.assertEqual(req.full_url, "https://api.brevo.com/v3/smtp/email")
-                self.assertEqual(req.get_header("Api-key"), "xkeysib-test")
+                self.assertEqual(req.get_header("Api-key"), "xkeysib-test123456")
+                self.assertIsNone(req.get_header("Authorization"))
+                payload = json.loads(req.data.decode("utf-8"))
+                self.assertEqual(payload["to"], [{"email": "user@example.com"}])
+                self.assertEqual(payload["textContent"], "Body text")
+
+        # Rejects SMTP key (xsmtpsib-) without leaking secret
+        smtp_secret = "xsmtpsib-super-secret-value"
+        with patch.dict(os.environ, {"BREVO_API_KEY": smtp_secret, "RESEND_API_KEY": ""}):
+            issues = get_email_configuration_issues()
+            self.assertTrue(any(code == "agrinest.E001" for code, _ in issues))
+            with self.assertLogs("apps.accounts.emailing", level="ERROR") as logs:
+                with self.assertRaises(EmailConfigurationError) as ctx:
+                    send_account_email("Verify", "Body", "user@example.com")
+            self.assertNotIn(smtp_secret, str(ctx.exception))
+            self.assertNotIn(smtp_secret, "\n".join(logs.output))
+
+        # Handles Resend Authorization: Bearer header
+        with patch.dict(os.environ, {"RESEND_API_KEY": "re_test_key_999", "BREVO_API_KEY": ""}):
+            with patch("urllib.request.urlopen", return_value=mock_resp) as mock_open:
+                send_account_email("Verify", "Body", "user@example.com")
+                req = mock_open.call_args.args[0]
+                self.assertEqual(req.full_url, "https://api.resend.com/emails")
+                self.assertEqual(req.get_header("Authorization"), "Bearer re_test_key_999")
+
+        # Handles Brevo HTTP 401 safely, redacts secret from logs, and never crashes registration/resend
+        api_secret = "xkeysib-secret-never-log"
+        http_401 = urllib.error.HTTPError(
+            url="https://api.brevo.com/v3/smtp/email",
+            code=401,
+            msg="Unauthorized",
+            hdrs={},
+            fp=io.BytesIO(json.dumps({"code": "unauthorized", "message": f"Bad key {api_secret}"}).encode("utf-8")),
+        )
+        with patch.dict(os.environ, {"BREVO_API_KEY": api_secret, "RESEND_API_KEY": ""}):
+            with patch("urllib.request.urlopen", side_effect=http_401):
+                with self.assertLogs("apps.accounts.emailing", level="ERROR") as logs:
+                    reg = self.register(email="safe401@example.com")
+                self.assertEqual(reg.status_code, 503)
+                self.assertNotIn(api_secret, str(reg.data))
+                self.assertNotIn(api_secret, "\n".join(logs.output))
+                # Account remains unverified — security preserved
+                self.assertFalse(AccountProfile.objects.get(user__email="safe401@example.com").email_verified)
+
+                resend = self.client.post(
+                    "/api/v1/auth/resend-verification/",
+                    {"email": "safe401@example.com"},
+                    format="json",
+                )
+                self.assertEqual(resend.status_code, 503)
+                self.assertNotIn(api_secret, str(resend.data))
+
+            with patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError(
+                url="https://api.brevo.com/v3/smtp/email",
+                code=401,
+                msg="Unauthorized",
+                hdrs={},
+                fp=io.BytesIO(b'{"message":"unauthorized"}'),
+            )):
+                with self.assertRaises(EmailDeliveryError):
+                    send_account_email("Verify", "Body", "user@example.com")

@@ -7,6 +7,6 @@ class AccountsConfig(AppConfig):
     verbose_name = "Accounts"
 
     def ready(self):
-        from . import signals
+        from . import checks, signals
 
-        return signals
+        return (checks, signals)
