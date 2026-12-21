@@ -29,7 +29,10 @@ export class ApiError extends Error {
   }
 }
 
-const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+const apiBase =
+  typeof window !== "undefined" && process.env.NODE_ENV === "production"
+    ? ""
+    : (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 let accessToken: string | null = null;
 let csrfToken: string | null = null;
 let csrfRequest: Promise<string> | null = null;

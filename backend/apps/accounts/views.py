@@ -1,4 +1,6 @@
 from datetime import timedelta
+import logging
+from smtplib import SMTPException
 from urllib.parse import urlencode
 import uuid
 
@@ -40,8 +42,16 @@ from .serializers import (
 )
 
 User = get_user_model()
+logger = logging.getLogger(__name__)
 REFRESH_COOKIE = settings.AUTH_REFRESH_COOKIE_NAME
 EMAIL_VERIFICATION_SALT = "agrinest.account.email-verification"
+
+
+def csrf_failure(request, reason=""):
+    return JsonResponse(
+        {"detail": "Security token missing or expired. Please refresh the page and try again."},
+        status=403,
+    )
 
 
 def _client_ip(request):
@@ -184,7 +194,19 @@ class RegisterView(APIView):
                     profile.role = AccountProfile.Role.FARM_MANAGER
                 profile.save()
                 _audit(request, AuditLog.Event.REGISTERED, user)
-            _send_verification_email(user)
+            try:
+                _send_verification_email(user)
+            except (SMTPException, OSError):
+                logger.exception("Failed to send verification email during registration")
+                return Response(
+                    {
+                        "detail": (
+                            "Account created, but the verification email could not be sent right now. "
+                            "Please check SMTP settings and use 'Resend verification'."
+                        )
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
         except IntegrityError:
             return Response(
                 {"email": ["An account with this email already exists."]},
