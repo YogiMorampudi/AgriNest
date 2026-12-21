@@ -370,7 +370,14 @@ class ResendVerificationView(APIView):
             is_active=True,
         ).first()
         if user and not _profile_for(user).email_verified:
-            _send_verification_email(user)
+            try:
+                _send_verification_email(user)
+            except (SMTPException, OSError):
+                logger.exception("Failed to resend verification email")
+                return Response(
+                    {"detail": "Verification email could not be sent right now. Please try again later."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
         return Response(
             {"detail": "If an account needs verification, a new link has been sent."},
             status=status.HTTP_202_ACCEPTED,
@@ -399,17 +406,24 @@ class ForgotPasswordView(APIView):
                 "token": default_token_generator.make_token(user),
             })
             reset_url = f"{settings.FRONTEND_URL}/reset-password?{query}"
-            send_mail(
-                subject="Reset your AgriNest password",
-                message=(
-                    "A password reset was requested for your AgriNest account.\n\n"
-                    f"Choose a new password here:\n{reset_url}\n\n"
-                    "This link expires after one hour. If you did not request this, you can ignore this message."
-                ),
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[user.email],
-                fail_silently=False,
-            )
+            try:
+                send_mail(
+                    subject="Reset your AgriNest password",
+                    message=(
+                        "A password reset was requested for your AgriNest account.\n\n"
+                        f"Choose a new password here:\n{reset_url}\n\n"
+                        "This link expires after one hour. If you did not request this, you can ignore this message."
+                    ),
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[user.email],
+                    fail_silently=False,
+                )
+            except (SMTPException, OSError):
+                logger.exception("Failed to send password reset email")
+                return Response(
+                    {"detail": "Password reset email could not be sent right now. Please try again later."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
         return Response(
             {"detail": "If an account exists for that email, password reset instructions have been sent."},
             status=status.HTTP_202_ACCEPTED,

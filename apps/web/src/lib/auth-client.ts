@@ -163,7 +163,10 @@ export async function authRequest<T>(
     const fields = Object.fromEntries(
       Object.entries(body).filter(([, value]) => Array.isArray(value)) as [string, string[]][],
     );
-    const message = detail || Object.values(fields).flat()[0] || "The request could not be completed.";
+    const message =
+      detail ||
+      Object.values(fields).flat()[0] ||
+      `The request could not be completed (HTTP ${first.response.status}).`;
     throw new ApiError(message, first.response.status, fields);
   }
   return first.data as T;
