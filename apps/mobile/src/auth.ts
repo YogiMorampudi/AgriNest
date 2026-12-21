@@ -17,15 +17,23 @@ const apiBase = (process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:8000").rep
 const refreshKey = "agrinest.refresh-token";
 let accessToken: string | null = null;
 let csrfToken: string | null = null;
+let csrfPromise: Promise<string> | null = null;
+let refreshPromise: Promise<boolean> | null = null;
 
 async function csrfHeader() {
-  if (!csrfToken) {
-    const response = await fetch(`${apiBase}/api/v1/auth/csrf/`, { credentials: "include" });
-    if (!response.ok) throw new Error("Unable to start a secure session.");
-    const payload = (await response.json()) as { csrfToken: string };
-    csrfToken = payload.csrfToken;
+  if (csrfToken) return csrfToken;
+  if (!csrfPromise) {
+    csrfPromise = (async () => {
+      const response = await fetch(`${apiBase}/api/v1/auth/csrf/`, { credentials: "include" });
+      if (!response.ok) throw new Error("Unable to start a secure session.");
+      const payload = (await response.json()) as { csrfToken: string };
+      csrfToken = payload.csrfToken;
+      return csrfToken;
+    })().finally(() => {
+      csrfPromise = null;
+    });
   }
-  return csrfToken;
+  return csrfPromise;
 }
 
 async function send<T>(
@@ -51,30 +59,37 @@ async function send<T>(
 }
 
 async function refreshAccess() {
-  const refresh = await SecureStore.getItemAsync(refreshKey);
-  if (!refresh) {
-    accessToken = null;
-    return false;
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      const refresh = await SecureStore.getItemAsync(refreshKey);
+      if (!refresh) {
+        accessToken = null;
+        return false;
+      }
+      const { response, data } = await send<SessionResponse>(
+        "/api/v1/auth/refresh/",
+        { method: "POST", body: JSON.stringify({ client_type: "mobile", refresh }) },
+        false,
+      );
+      if (!response.ok || !data?.access || !data.refresh) {
+        accessToken = null;
+        await SecureStore.deleteItemAsync(refreshKey);
+        return false;
+      }
+      try {
+        await SecureStore.setItemAsync(refreshKey, data.refresh);
+      } catch (error) {
+        accessToken = null;
+        await SecureStore.deleteItemAsync(refreshKey);
+        throw error;
+      }
+      accessToken = data.access;
+      return true;
+    })().finally(() => {
+      refreshPromise = null;
+    });
   }
-  const { response, data } = await send<SessionResponse>(
-    "/api/v1/auth/refresh/",
-    { method: "POST", body: JSON.stringify({ client_type: "mobile", refresh }) },
-    false,
-  );
-  if (!response.ok || !data?.access || !data.refresh) {
-    accessToken = null;
-    await SecureStore.deleteItemAsync(refreshKey);
-    return false;
-  }
-  try {
-    await SecureStore.setItemAsync(refreshKey, data.refresh);
-  } catch (error) {
-    accessToken = null;
-    await SecureStore.deleteItemAsync(refreshKey);
-    throw error;
-  }
-  accessToken = data.access;
-  return true;
+  return refreshPromise;
 }
 
 export async function mobileRequest<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
@@ -127,6 +142,7 @@ export async function signOutMobile() {
     }
   } finally {
     accessToken = null;
+    csrfToken = null;
     await SecureStore.deleteItemAsync(refreshKey);
   }
 }

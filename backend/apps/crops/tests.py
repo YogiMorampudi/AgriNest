@@ -130,6 +130,51 @@ class CropIsolationTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("expected_harvest_on", response.data)
 
+    def test_filter_and_search_crops_respect_authorization(self):
+        self.client.force_authenticate(user=self.owner)
+        matched = self.client.get("/api/v1/crops/?status=planned&search=Roma")
+        self.assertEqual(matched.status_code, 200)
+        self.assertEqual(matched.data["count"], 1)
+        none_match = self.client.get("/api/v1/crops/?status=harvested")
+        self.assertEqual(none_match.status_code, 200)
+        self.assertEqual(none_match.data["count"], 0)
+
+    def test_crop_area_cannot_exceed_farm_area_and_stage_logs_update_crop(self):
+        self.client.force_authenticate(user=self.owner)
+        too_big = self.client.post(
+            "/api/v1/crops/",
+            {
+                "farm": str(self.farm.id),
+                "name": "Oversized field",
+                "category": Crop.Category.GRAIN,
+                "area_acres": "99.00",
+            },
+            format="json",
+        )
+        self.assertEqual(too_big.status_code, 400)
+        self.assertIn("area_acres", too_big.data)
+
+        stage_res = self.client.post(
+            f"/api/v1/crops/{self.crop.id}/stages/",
+            {
+                "stage": Crop.GrowthStage.FLOWERING,
+                "observed_on": "2026-04-15",
+                "plant_count": 320,
+                "health_status": "healthy",
+                "notes": "Strong flowering across rows",
+            },
+            format="json",
+        )
+        self.assertEqual(stage_res.status_code, 201)
+        self.crop.refresh_from_db()
+        self.assertEqual(self.crop.growth_stage, Crop.GrowthStage.FLOWERING)
+        self.assertEqual(self.crop.plant_count, 320)
+
+        # Auto-logged FarmActivity history entry exists
+        history = self.client.get(f"/api/v1/farms/activities/?crop={self.crop.id}")
+        self.assertEqual(history.status_code, 200)
+        self.assertGreaterEqual(history.data["count"], 1)
+
 
 class AnonymousCropTests(APITestCase):
     def test_private_crop_list_requires_authentication(self):

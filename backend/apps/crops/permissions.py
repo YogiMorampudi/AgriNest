@@ -12,13 +12,15 @@ class CropAccessPermission(BasePermission):
         farm = obj if isinstance(obj, Farm) else obj.farm
         if request.user.is_superuser or self._is_super_admin(request.user):
             return True
+        if farm.owner_id == request.user.pk:
+            return True
 
         membership = FarmMembership.objects.filter(
             farm=farm,
             user=request.user,
         ).first()
         if request.method in SAFE_METHODS:
-            return farm.owner.pk == request.user.pk or membership is not None
+            return membership is not None
         return membership is not None and membership.role == FarmMembership.Role.FARM_ADMIN
 
     @staticmethod

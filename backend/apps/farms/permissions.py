@@ -24,7 +24,7 @@ class FarmAccessPermission(BasePermission):
     def has_object_permission(self, request, view, obj):
         if request.user.is_superuser or self._is_super_admin(request.user):
             return True
-        if obj.owner_id == request.user.pk and request.method in SAFE_METHODS:
+        if obj.owner_id == request.user.pk:
             return True
         membership = FarmMembership.objects.filter(farm=obj, user=request.user).first()
         if membership is None:
@@ -39,3 +39,26 @@ class FarmAccessPermission(BasePermission):
             user_id=user.pk,
             role=AccountProfile.Role.SUPER_ADMIN,
         ).exists()
+
+
+class FarmActivityPermission(BasePermission):
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated)
+
+    def has_object_permission(self, request, view, obj):
+        farm = obj if hasattr(obj, "owner_id") else obj.farm
+        if request.user.is_superuser or FarmAccessPermission._is_super_admin(request.user):
+            return True
+        if farm.owner_id == request.user.pk:
+            return True
+        membership = FarmMembership.objects.filter(farm=farm, user=request.user).first()
+        if membership is None:
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        if request.method == "DELETE":
+            return membership.role == FarmMembership.Role.FARM_ADMIN
+        return membership.role in (
+            FarmMembership.Role.FARM_ADMIN,
+            FarmMembership.Role.FARM_MANAGER,
+        )

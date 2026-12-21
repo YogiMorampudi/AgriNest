@@ -34,6 +34,7 @@ let accessToken: string | null = null;
 let csrfToken: string | null = null;
 let csrfRequest: Promise<string> | null = null;
 let refreshAvailable = false;
+let refreshRequest: Promise<string | null> | null = null;
 let sessionExpiredHandler: (() => void) | null = null;
 
 export function setAccessToken(token: string | null) {
@@ -74,24 +75,31 @@ async function getCsrfToken() {
 }
 
 export async function refreshWebSession() {
-  await getCsrfToken();
-  if (!refreshAvailable) {
-    setAccessToken(null);
-    return null;
+  if (!refreshRequest) {
+    refreshRequest = (async () => {
+      await getCsrfToken();
+      if (!refreshAvailable) {
+        setAccessToken(null);
+        return null;
+      }
+      const { response, data } = await send<RefreshResponse>(
+        "/api/v1/auth/refresh/",
+        { method: "POST", body: JSON.stringify({ client_type: "web" }) },
+        false,
+      );
+      if (!response.ok || !data || !("access" in data) || typeof data.access !== "string") {
+        setAccessToken(null);
+        refreshAvailable = false;
+        return null;
+      }
+      setAccessToken(data.access);
+      refreshAvailable = true;
+      return data.access;
+    })().finally(() => {
+      refreshRequest = null;
+    });
   }
-  const { response, data } = await send<RefreshResponse>(
-    "/api/v1/auth/refresh/",
-    { method: "POST", body: JSON.stringify({ client_type: "web" }) },
-    false,
-  );
-  if (!response.ok || !data || !("access" in data) || typeof data.access !== "string") {
-    setAccessToken(null);
-    refreshAvailable = false;
-    return null;
-  }
-  setAccessToken(data.access);
-  refreshAvailable = true;
-  return data.access;
+  return refreshRequest;
 }
 
 async function send<T>(
@@ -100,7 +108,8 @@ async function send<T>(
   includeToken: boolean,
 ): Promise<{ response: Response; data: T | ApiErrorBody | null }> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has("Content-Type")) {
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+  if (init.body && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (includeToken && accessToken) {
@@ -136,6 +145,15 @@ export async function authRequest<T>(
     }
     sessionExpiredHandler?.();
   }
+  if (first.response.status === 403 && retryExpired) {
+    const body = first.data && typeof first.data === "object" ? first.data : {};
+    const detail = "detail" in body && typeof body.detail === "string" ? body.detail : "";
+    if (detail.toLowerCase().includes("csrf")) {
+      csrfToken = null;
+      await getCsrfToken();
+      return authRequest<T>(path, init, false);
+    }
+  }
   if (!first.response.ok) {
     const body = first.data && typeof first.data === "object" ? first.data : {};
     const detail = "detail" in body && typeof body.detail === "string" ? body.detail : "";
@@ -150,5 +168,29 @@ export async function authRequest<T>(
 
 export function clearClientSession() {
   accessToken = null;
+  csrfToken = null;
   refreshAvailable = false;
+}
+
+export async function authFetchBlob(path: string, retryExpired = true): Promise<Blob> {
+  const headers = new Headers();
+  if (accessToken) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+  const response = await fetch(`${apiBase}${path}`, {
+    method: "GET",
+    headers,
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (response.status === 401 && retryExpired && accessToken) {
+    if (await refreshWebSession()) {
+      return authFetchBlob(path, false);
+    }
+    sessionExpiredHandler?.();
+  }
+  if (!response.ok) {
+    throw new ApiError("Could not load file.", response.status);
+  }
+  return response.blob();
 }

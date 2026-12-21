@@ -201,3 +201,23 @@ class AuthenticationApiTests(TestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 401)
+
+    def test_login_by_email_works_when_username_differs_and_profile_syncs_name(self):
+        user = User.objects.create_user(
+            username="staff_handle",
+            email="staff@example.com",
+            password="Field!Harvest2026",
+            is_staff=True,
+        )
+        login = self.login(email="staff@example.com", password="Field!Harvest2026")
+        self.assertEqual(login.status_code, 200)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
+        patched = self.client.patch(
+            "/api/v1/auth/me/",
+            {"full_name": "Priya Patel"},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, 200)
+        user.refresh_from_db()
+        self.assertEqual(user.first_name, "Priya")
+        self.assertEqual(user.last_name, "Patel")

@@ -73,7 +73,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    clearClientSession();
     try {
       await authRequest<null>(
         "/api/v1/auth/logout/",

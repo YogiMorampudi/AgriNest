@@ -183,8 +183,8 @@ class RegisterView(APIView):
                 if data["account_type"] == AccountProfile.AccountType.FARM_MANAGER:
                     profile.role = AccountProfile.Role.FARM_MANAGER
                 profile.save()
-                _send_verification_email(user)
                 _audit(request, AuditLog.Event.REGISTERED, user)
+            _send_verification_email(user)
         except IntegrityError:
             return Response(
                 {"email": ["An account with this email already exists."]},
@@ -207,11 +207,16 @@ class LoginView(APIView):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        user = authenticate(
-            request,
-            username=data["email"],
-            password=data["password"],
-        )
+        email = data["email"]
+        user = authenticate(request, username=email, password=data["password"])
+        if user is None:
+            matched_username = (
+                User.objects.filter(Q(email__iexact=email) | Q(username__iexact=email))
+                .values_list("username", flat=True)
+                .first()
+            )
+            if matched_username and matched_username != email:
+                user = authenticate(request, username=matched_username, password=data["password"])
         if user is None or not user.is_active:
             _audit(request, AuditLog.Event.LOGIN_FAILED)
             return Response(
@@ -233,6 +238,8 @@ class LoginView(APIView):
 class RefreshView(APIView):
     serializer_class = ClientTypeSerializer
     permission_classes = (AllowAny,)
+    throttle_classes = (ScopedRateThrottle,)
+    throttle_scope = "auth_refresh"
 
     def post(self, request):
         serializer = ClientTypeSerializer(data=request.data)
@@ -440,6 +447,12 @@ class MeView(APIView):
         profile = _profile_for(request.user)
         serializer = AccountProfileSerializer(profile, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
-        _audit(request, AuditLog.Event.PROFILE_UPDATED, request.user)
+        with transaction.atomic():
+            serializer.save()
+            if "full_name" in serializer.validated_data:
+                first_name, _, last_name = serializer.validated_data["full_name"].partition(" ")
+                request.user.first_name = first_name
+                request.user.last_name = last_name
+                request.user.save(update_fields=("first_name", "last_name"))
+            _audit(request, AuditLog.Event.PROFILE_UPDATED, request.user)
         return Response(serializer.data)

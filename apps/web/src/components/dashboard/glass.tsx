@@ -12,6 +12,7 @@ import {
   ChartNoAxesColumn,
   CircleDollarSign,
   ChevronDown,
+  ClipboardList,
   CloudSun,
   Command,
   Droplets,
@@ -37,6 +38,7 @@ export type DashboardSection =
   | "dashboard"
   | "farms"
   | "crops"
+  | "activities"
   | "inventory"
   | "fertilizers"
   | "pesticides"
@@ -68,6 +70,7 @@ const navigationGroups: { label: string; items: NavigationItem[] }[] = [
   {
     label: "OPERATIONS",
     items: [
+      { id: "activities", label: "Activity log", icon: ClipboardList },
       { id: "fertilizers", label: "Fertilizers", icon: FlaskConical },
       { id: "pesticides", label: "Pesticides", icon: ShieldCheck },
       { id: "irrigation", label: "Irrigation", icon: Droplets },
@@ -127,12 +130,14 @@ export function GlassStatCard({
   change,
   icon: Icon,
   tone,
+  footnote = "illustrative preview",
 }: {
   label: string;
   value: string;
   change: string;
   icon: LucideIcon;
   tone: "green" | "mint" | "gold" | "blue";
+  footnote?: string;
 }) {
   return (
     <GlassCard className="stat-card">
@@ -140,7 +145,7 @@ export function GlassStatCard({
       <span className="stat-change">{change}</span>
       <p className="stat-label">{label}</p>
       <p className="stat-value">{value}</p>
-      <span className="stat-footnote">illustrative preview</span>
+      <span className="stat-footnote">{footnote}</span>
     </GlassCard>
   );
 }
@@ -247,7 +252,7 @@ export function GlassModal({
         onKeyDown={(event) => {
           if (event.key !== "Tab") return;
           const focusable = event.currentTarget.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
           );
           const first = focusable[0];
           const last = focusable[focusable.length - 1];
@@ -292,6 +297,8 @@ export function GlassSidebar({
   onClose,
   userName,
   userRole,
+  workspaceName = "AgriNest workspace",
+  workspaceSubtitle = "Farm operations",
 }: {
   active: DashboardSection;
   onSelect: (section: DashboardSection) => void;
@@ -301,6 +308,8 @@ export function GlassSidebar({
   onClose: () => void;
   userName: string;
   userRole: string;
+  workspaceName?: string;
+  workspaceSubtitle?: string;
 }) {
   return (
     <>
@@ -320,8 +329,8 @@ export function GlassSidebar({
         </div>
 
         <div className="workspace-switcher">
-          <span className="workspace-avatar">S</span>
-          {!collapsed && <span><strong>Sunfield farms</strong><small>Preview workspace</small></span>}
+          <span className="workspace-avatar">{workspaceName.slice(0, 1).toUpperCase()}</span>
+          {!collapsed && <span><strong>{workspaceName}</strong><small>{workspaceSubtitle}</small></span>}
         </div>
 
         <nav className="sidebar-navigation" aria-label="Dashboard navigation">

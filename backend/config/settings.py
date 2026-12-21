@@ -66,6 +66,7 @@ INSTALLED_APPS = [
     'apps.accounts',
     'apps.farms',
     'apps.crops',
+    'apps.inventory',
 ]
 
 MIDDLEWARE = [
@@ -213,6 +214,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "auth_login": "5/minute",
         "auth_register": "5/hour",
+        "auth_refresh": "30/minute",
         "auth_password_reset": "3/hour",
         "auth_verify_email": "10/hour",
     },
