@@ -1,0 +1,89 @@
+databases:
+  - name: agrinest-db
+    databaseName: agrinest
+    user: agrinest
+    plan: free
+
+services:
+  - type: keyvalue
+    name: agrinest-redis
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: agrinest-api
+    runtime: docker
+    dockerfilePath: infrastructure/docker/backend.production.Dockerfile
+    dockerContext: backend
+    plan: free
+    healthCheckPath: /api/v1/health/
+    envVars:
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_ALLOWED_HOSTS
+        fromService:
+          type: web
+          name: agrinest-api
+          property: host
+      - key: DB_ENGINE
+        value: postgresql
+      - key: POSTGRES_DB
+        fromDatabase:
+          name: agrinest-db
+          property: database
+      - key: POSTGRES_USER
+        fromDatabase:
+          name: agrinest-db
+          property: user
+      - key: POSTGRES_PASSWORD
+        fromDatabase:
+          name: agrinest-db
+          property: password
+      - key: POSTGRES_HOST
+        fromDatabase:
+          name: agrinest-db
+          property: host
+      - key: POSTGRES_PORT
+        fromDatabase:
+          name: agrinest-db
+          property: port
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: agrinest-redis
+          property: connectionString
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CSRF_TRUSTED_ORIGINS
+        sync: false
+      - key: EMAIL_BACKEND
+        value: django.core.mail.backends.smtp.EmailBackend
+      - key: EMAIL_HOST
+        sync: false
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_HOST_USER
+        sync: false
+      - key: EMAIL_HOST_PASSWORD
+        sync: false
+      - key: EMAIL_USE_TLS
+        value: "True"
+      - key: EMAIL_USE_SSL
+        value: "False"
+      - key: DEFAULT_FROM_EMAIL
+        sync: false
+
+  - type: web
+    name: agrinest-web
+    runtime: docker
+    dockerfilePath: apps/web/Dockerfile
+    dockerContext: apps/web
+    plan: free
+    healthCheckPath: /login
+    envVars:
+      - key: NEXT_PUBLIC_API_URL
+        sync: false

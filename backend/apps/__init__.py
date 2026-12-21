@@ -1,0 +1,1 @@
+"""AgriNest Django applications."""
