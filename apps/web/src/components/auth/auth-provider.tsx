@@ -52,7 +52,7 @@ const AUTH_PATHS = new Set([
 ]);
 
 function safeNextPath(raw: string | null, role: AccountProfile["role"]): string {
-  const fallback = roleDashboard(role);
+  const fallback = "/";
   if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) {
     return fallback;
   }

@@ -29,7 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { authRequest } from "@/lib/auth-client";
-import { useAuth } from "@/components/auth/auth-provider";
+import { roleDashboard, useAuth } from "@/components/auth/auth-provider";
 import { PrivateImage } from "@/components/dashboard/activities-panel";
 import type { ApiPage } from "@/lib/api-pagination";
 import "./marketplace.css";
@@ -119,6 +119,7 @@ function CategoryIcon({ category }: { category: ProduceCategory }) {
 
 export default function MarketplaceHome() {
   const { user } = useAuth();
+  const dashboardHref = user ? roleDashboard(user.role) : "/dashboard";
   const [listings, setListings] = useState<ListingRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -462,7 +463,7 @@ export default function MarketplaceHome() {
               >
                 {dark ? <Sun size={17} /> : <Moon size={17} />}
               </button>
-              <Link className="button button-green button-small" href="/dashboard">
+              <Link className="button button-green button-small" href={dashboardHref}>
                 <Sprout size={15} /> Sell your produce
               </Link>
               {!user && (
@@ -653,7 +654,7 @@ export default function MarketplaceHome() {
                   Clear filters
                 </button>
               )}
-              <Link className="button button-green button-small" href="/dashboard">
+              <Link className="button button-green button-small" href={dashboardHref}>
                 List your produce <ArrowRight size={14} />
               </Link>
             </div>
@@ -943,7 +944,7 @@ export default function MarketplaceHome() {
             )}
             {selected.is_owner && (
               <p style={{ marginTop: 12, fontSize: 12, color: "#5c7063" }}>
-                This is your listing. Manage availability and incoming orders in <Link href="/dashboard" style={{ color: "#1f6b41", fontWeight: 700 }}>Dashboard → Marketplace</Link>.
+                This is your listing. Manage availability and incoming orders in <Link href={dashboardHref} style={{ color: "#1f6b41", fontWeight: 700 }}>Dashboard → Marketplace</Link>.
               </p>
             )}
           </div>

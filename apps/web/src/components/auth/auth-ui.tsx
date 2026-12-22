@@ -465,7 +465,7 @@ export function AuthGuard({
       }
       const intended = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       router.replace(
-        intended && intended !== "/login"
+        intended && intended !== "/" && intended !== "/login"
           ? `/login?next=${encodeURIComponent(intended)}`
           : "/login",
       );
