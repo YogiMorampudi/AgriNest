@@ -49,6 +49,7 @@ import CropsPanel from "./crops-panel";
 import ActivitiesPanel from "./activities-panel";
 import InventoryPanel from "./inventory-panel";
 import MarketplacePanel from "./marketplace-panel";
+import AdminPanel from "./admin-panel";
 import "./dashboard.css";
 
 type PreviewTask = {
@@ -173,6 +174,7 @@ const modules: Record<Exclude<DashboardSection, "dashboard">, { title: string; d
   workers: { title: "Workers", description: "Coordinate farm teams, attendance, and wage records.", icon: Activity },
   harvest: { title: "Harvest", description: "Record crop yields, quality grades, and storage.", icon: Wheat },
   marketplace: { title: "Marketplace", description: "List produce for nearby buyers and manage orders.", icon: CircleDollarSign },
+  admin: { title: "Admin panel", description: "Manage users, listings, orders, and reports.", icon: Activity },
   sales: { title: "Sales", description: "Organize customers, sales, and payment status.", icon: CircleDollarSign },
   expenses: { title: "Expenses", description: "Understand where your farm costs are going.", icon: Wallet },
   income: { title: "Income", description: "Keep farm income records in one easy-to-review place.", icon: CircleDollarSign },
@@ -192,6 +194,7 @@ const navItems: { id: DashboardSection; label: string }[] = [
   { id: "workers", label: "Workers" },
   { id: "harvest", label: "Harvest" },
   { id: "marketplace", label: "Marketplace" },
+  { id: "admin", label: "Admin panel" },
   { id: "sales", label: "Sales" },
   { id: "expenses", label: "Expenses" },
   { id: "income", label: "Income" },
@@ -399,6 +402,8 @@ export default function DashboardShell() {
             />
           ) : activeSection === "marketplace" ? (
             <MarketplacePanel />
+          ) : activeSection === "admin" && user?.role === "super_admin" ? (
+            <AdminPanel />
           ) : (
             <ModulePreview section={activeSection} onBack={() => selectSection("dashboard")} />
           )}

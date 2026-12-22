@@ -3,7 +3,7 @@ from rest_framework import serializers
 from apps.core.uploads import validate_image_upload
 from apps.crops.models import Crop
 from apps.farms.models import Farm
-from .models import ProduceListing, ProduceOrder
+from .models import ListingEnquiry, ListingReport, ProduceListing, ProduceOrder, SavedListing
 
 
 def _user_display_name(user) -> str:
@@ -25,6 +25,7 @@ class ProduceListingSerializer(serializers.ModelSerializer):
     crop = serializers.PrimaryKeyRelatedField(queryset=Crop.objects.none(), required=False, allow_null=True)
     has_photo = serializers.SerializerMethodField()
     is_owner = serializers.SerializerMethodField()
+    is_saved = serializers.SerializerMethodField()
     distance_km = serializers.SerializerMethodField()
 
     class Meta:
@@ -34,6 +35,7 @@ class ProduceListingSerializer(serializers.ModelSerializer):
             "seller_id",
             "seller_name",
             "is_owner",
+            "is_saved",
             "farm",
             "farm_name",
             "crop",
@@ -54,6 +56,7 @@ class ProduceListingSerializer(serializers.ModelSerializer):
             "location_name",
             "district",
             "state",
+            "postal_code",
             "latitude",
             "longitude",
             "distance_km",
@@ -67,6 +70,7 @@ class ProduceListingSerializer(serializers.ModelSerializer):
             "seller_id",
             "seller_name",
             "is_owner",
+            "is_saved",
             "farm_name",
             "crop_name",
             "category_label",
@@ -89,6 +93,15 @@ class ProduceListingSerializer(serializers.ModelSerializer):
     def get_is_owner(self, obj):
         request = self.context.get("request")
         return bool(request and request.user.is_authenticated and obj.seller_id == request.user.pk)
+
+    def get_is_saved(self, obj):
+        saved_ids = self.context.get("saved_ids")
+        if saved_ids is not None:
+            return obj.pk in saved_ids
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+        return SavedListing.objects.filter(user=request.user, listing=obj).exists()
 
     def get_distance_km(self, obj):
         val = getattr(obj, "_distance_km", None)
@@ -176,3 +189,78 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
 
 class OrderStatusUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=ProduceOrder.Status.choices)
+
+
+class ListingEnquirySerializer(serializers.ModelSerializer):
+    listing_title = serializers.CharField(source="listing.title", read_only=True)
+    sender_name = serializers.SerializerMethodField()
+    recipient_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ListingEnquiry
+        fields = (
+            "id",
+            "listing",
+            "listing_title",
+            "sender",
+            "sender_name",
+            "recipient",
+            "recipient_name",
+            "message",
+            "reply",
+            "replied_at",
+            "created_at",
+        )
+        read_only_fields = (
+            "id",
+            "listing_title",
+            "sender",
+            "sender_name",
+            "recipient",
+            "recipient_name",
+            "reply",
+            "replied_at",
+            "created_at",
+        )
+
+    def get_sender_name(self, obj):
+        return _user_display_name(obj.sender)
+
+    def get_recipient_name(self, obj):
+        return _user_display_name(obj.recipient)
+
+
+class ListingReportSerializer(serializers.ModelSerializer):
+    listing_title = serializers.CharField(source="listing.title", read_only=True)
+    reporter_name = serializers.SerializerMethodField()
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+
+    class Meta:
+        model = ListingReport
+        fields = (
+            "id",
+            "listing",
+            "listing_title",
+            "reporter",
+            "reporter_name",
+            "reason",
+            "details",
+            "status",
+            "status_label",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = (
+            "id",
+            "listing",
+            "listing_title",
+            "reporter",
+            "reporter_name",
+            "status",
+            "status_label",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_reporter_name(self, obj):
+        return _user_display_name(obj.reporter)

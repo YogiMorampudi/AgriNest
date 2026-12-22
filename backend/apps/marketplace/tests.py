@@ -249,3 +249,71 @@ class MarketplaceFlowTests(APITestCase):
             ).status_code,
             200,
         )
+
+    def test_saved_enquiries_postal_filters_and_admin_moderation(self):
+        self.client.force_authenticate(user=self.seller)
+        created = self._create_listing(postal_code="507101", price_per_unit="45.00")
+        self.assertEqual(created.status_code, 201)
+        listing_id = created.data["id"]
+
+        # PIN code & price filter
+        self.client.force_authenticate(user=None)
+        pin_res = self.client.get("/api/v1/marketplace/listings/?location=507101&min_price=40&max_price=50")
+        self.assertEqual(pin_res.status_code, 200)
+        self.assertEqual(pin_res.data["count"], 1)
+
+        # Buyer saves listing, sends enquiry, and reports listing
+        self.client.force_authenticate(user=self.buyer)
+        saved = self.client.post(f"/api/v1/marketplace/listings/{listing_id}/save/")
+        self.assertEqual(saved.status_code, 201)
+        self.assertTrue(saved.data["saved"])
+        self.assertEqual(self.client.get("/api/v1/marketplace/listings/saved/").data["count"], 1)
+
+        enq = self.client.post(
+            "/api/v1/marketplace/enquiries/",
+            {"listing": listing_id, "message": "Is pickup available tomorrow morning?"},
+            format="json",
+        )
+        self.assertEqual(enq.status_code, 201)
+        enq_id = enq.data["id"]
+
+        # Seller replies
+        self.client.force_authenticate(user=self.seller)
+        replied = self.client.patch(
+            f"/api/v1/marketplace/enquiries/{enq_id}/",
+            {"reply": "Yes, from 7 AM."},
+            format="json",
+        )
+        self.assertEqual(replied.status_code, 200)
+        self.assertEqual(replied.data["reply"], "Yes, from 7 AM.")
+
+        # Buyer reports listing; non-admin blocked from admin overview
+        self.client.force_authenticate(user=self.buyer)
+        rep = self.client.post(
+            f"/api/v1/marketplace/listings/{listing_id}/report/",
+            {"reason": "Misleading price", "details": "Price changed at pickup"},
+            format="json",
+        )
+        self.assertEqual(rep.status_code, 201)
+        report_id = rep.data["id"]
+        self.assertEqual(self.client.get("/api/v1/marketplace/admin/overview/").status_code, 403)
+
+        # Super admin reviews & pauses listing
+        admin = User.objects.create_superuser(
+            username="admin@example.com",
+            email="admin@example.com",
+            password="AsecurePass!2026",
+        )
+        self.client.force_authenticate(user=admin)
+        overview = self.client.get("/api/v1/marketplace/admin/overview/")
+        self.assertEqual(overview.status_code, 200)
+        self.assertEqual(overview.data["stats"]["open_reports"], 1)
+
+        moderated = self.client.patch(
+            f"/api/v1/marketplace/admin/reports/{report_id}/",
+            {"action": "pause_listing"},
+            format="json",
+        )
+        self.assertEqual(moderated.status_code, 200)
+        self.assertEqual(moderated.data["status"], "actioned")
+        self.assertEqual(ProduceListing.objects.get(pk=listing_id).availability_status, ProduceListing.AvailabilityStatus.PAUSED)

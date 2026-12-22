@@ -48,6 +48,7 @@ export type DashboardSection =
   | "harvest"
   | "sales"
   | "marketplace"
+  | "admin"
   | "expenses"
   | "income"
   | "analytics"
@@ -363,6 +364,12 @@ export function GlassSidebar({
             <Settings size={18} />
             {!collapsed && <span>Settings</span>}
           </button>
+          {userRole === "super_admin" && (
+            <button type="button" className={`nav-item ${active === "admin" ? "is-active" : ""}`} onClick={() => { onSelect("admin"); onClose(); }} title={collapsed ? "Admin" : undefined} aria-label="Admin" aria-current={active === "admin" ? "page" : undefined}>
+              <ShieldCheck size={18} />
+              {!collapsed && <span>Admin panel</span>}
+            </button>
+          )}
           <div className="sidebar-help">
             <div className="help-mark"><CloudSun size={18} /></div>
             {!collapsed && <span><strong>Growing, together</strong><small>Your farm, in clearer view.</small></span>}

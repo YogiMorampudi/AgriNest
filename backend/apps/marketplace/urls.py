@@ -1,9 +1,23 @@
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from .views import ProduceListingViewSet, ProduceOrderViewSet
+from .views import (
+    AdminMarketplaceOverviewView,
+    AdminReportActionView,
+    AdminUserToggleView,
+    ListingEnquiryViewSet,
+    ProduceListingViewSet,
+    ProduceOrderViewSet,
+)
 
 router = DefaultRouter()
 router.register("listings", ProduceListingViewSet, basename="marketplace-listing")
 router.register("orders", ProduceOrderViewSet, basename="marketplace-order")
+router.register("enquiries", ListingEnquiryViewSet, basename="marketplace-enquiry")
 
-urlpatterns = router.urls
+urlpatterns = [
+    path("admin/overview/", AdminMarketplaceOverviewView.as_view(), name="marketplace-admin-overview"),
+    path("admin/reports/<uuid:report_id>/", AdminReportActionView.as_view(), name="marketplace-admin-report"),
+    path("admin/users/<int:user_id>/", AdminUserToggleView.as_view(), name="marketplace-admin-user"),
+    *router.urls,
+]

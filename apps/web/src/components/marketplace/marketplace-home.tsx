@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Flower2,
+  Heart,
   Leaf,
   List,
   LoaderCircle,
@@ -20,8 +21,10 @@ import {
   Phone,
   Search,
   ShoppingBag,
+  ShoppingCart,
   Sprout,
   Sun,
+  Trash2,
   Wheat,
   X,
 } from "lucide-react";
@@ -31,11 +34,14 @@ import type { ApiPage } from "@/lib/api-pagination";
 import "./marketplace.css";
 
 export type ProduceCategory =
-  | "crop"
-  | "fruit"
   | "vegetable"
+  | "fruit"
   | "flower"
   | "grain"
+  | "pulse"
+  | "seed"
+  | "plant"
+  | "crop"
   | "spice"
   | "herb"
   | "other";
@@ -45,6 +51,7 @@ export interface ListingRecord {
   seller_id: number;
   seller_name: string;
   is_owner: boolean;
+  is_saved?: boolean;
   title: string;
   category: ProduceCategory;
   category_label: string;
@@ -61,11 +68,17 @@ export interface ListingRecord {
   location_name: string;
   district: string;
   state: string;
+  postal_code?: string;
   latitude: number | null;
   longitude: number | null;
   distance_km: number | null;
   has_photo: boolean;
   created_at: string;
+}
+
+interface CartItem {
+  listing: ListingRecord;
+  quantity: number;
 }
 
 interface SellerContact {
@@ -79,13 +92,14 @@ interface SellerContact {
 
 const categoryFilters: { value: ProduceCategory | "all"; label: string }[] = [
   { value: "all", label: "All produce" },
-  { value: "crop", label: "Crops" },
-  { value: "fruit", label: "Fruits" },
   { value: "vegetable", label: "Vegetables" },
+  { value: "fruit", label: "Fruits" },
   { value: "flower", label: "Flowers" },
   { value: "grain", label: "Grains" },
-  { value: "spice", label: "Spices" },
-  { value: "herb", label: "Herbs" },
+  { value: "pulse", label: "Pulses" },
+  { value: "seed", label: "Seeds" },
+  { value: "plant", label: "Plants" },
+  { value: "other", label: "Other" },
 ];
 
 const currency = new Intl.NumberFormat("en-IN", {
@@ -121,7 +135,14 @@ export default function MarketplaceHome() {
   const [locationText, setLocationText] = useState("");
   const [radiusKm, setRadiusKm] = useState("50");
   const [ordering, setOrdering] = useState("distance");
+  const [minPrice, setMinPrice] = useState("");
+  const [maxPrice, setMaxPrice] = useState("");
+  const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [viewMode, setViewMode] = useState<"list" | "map">("list");
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [cartBusy, setCartBusy] = useState(false);
+  const [cartMsg, setCartMsg] = useState("");
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locStatus, setLocStatus] = useState("");
   const [locBusy, setLocBusy] = useState(false);
@@ -171,6 +192,9 @@ export default function MarketplaceHome() {
     if (organicOnly) params.set("organic", "true");
     if (searchText.trim()) params.set("search", searchText.trim());
     if (locationText.trim()) params.set("location", locationText.trim());
+    if (minPrice.trim()) params.set("min_price", minPrice.trim());
+    if (maxPrice.trim()) params.set("max_price", maxPrice.trim());
+    if (availabilityFilter !== "all") params.set("availability", availabilityFilter);
     if (coords) {
       params.set("lat", String(coords.lat));
       params.set("lng", String(coords.lng));
@@ -191,7 +215,7 @@ export default function MarketplaceHome() {
     } finally {
       setLoading(false);
     }
-  }, [category, coords, locationText, ordering, organicOnly, radiusKm, searchText]);
+  }, [availabilityFilter, category, coords, locationText, maxPrice, minPrice, ordering, organicOnly, radiusKm, searchText]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -281,6 +305,60 @@ export default function MarketplaceHome() {
     }
   }
 
+  function addToCart(item: ListingRecord, qty?: number) {
+    const amount = Math.max(Number(item.min_order_quantity) || 1, qty ?? (Number(item.min_order_quantity) || 1));
+    setCart((prev) => {
+      const existing = prev.find((c) => c.listing.id === item.id);
+      if (existing) {
+        return prev.map((c) => c.listing.id === item.id ? { ...c, quantity: c.quantity + amount } : c);
+      }
+      return [...prev, { listing: item, quantity: amount }];
+    });
+    setCartMsg("");
+  }
+
+  async function checkoutCart(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!cart.length || !user) return;
+    setCartBusy(true);
+    setCartMsg("");
+    const data = new FormData(event.currentTarget);
+    const deliv = String(data.get("delivery_location") ?? "").trim();
+    const phone = String(data.get("contact_phone") ?? "").trim();
+    try {
+      for (const entry of cart) {
+        await authRequest("/api/v1/marketplace/orders/", {
+          method: "POST",
+          body: JSON.stringify({
+            listing: entry.listing.id,
+            quantity: String(entry.quantity),
+            delivery_location: deliv,
+            contact_phone: phone,
+          }),
+        });
+      }
+      setCart([]);
+      setCartMsg("All cart orders placed! Track them in Dashboard → Marketplace.");
+      void fetchListings();
+    } catch (reason) {
+      setCartMsg(reason instanceof Error ? reason.message : "Could not complete checkout.");
+    } finally {
+      setCartBusy(false);
+    }
+  }
+
+  async function toggleSaveListing(item: ListingRecord) {
+    if (!user) return;
+    try {
+      const res = await authRequest<{ saved: boolean }>(`/api/v1/marketplace/listings/${item.id}/save/`, {
+        method: "POST",
+      });
+      setListings((prev) => prev.map((l) => l.id === item.id ? { ...l, is_saved: res.saved } : l));
+    } catch {
+      // Ignore transient error.
+    }
+  }
+
   const mappable = useMemo(
     () => listings.filter((item) => item.latitude !== null && item.longitude !== null),
     [listings],
@@ -327,6 +405,14 @@ export default function MarketplaceHome() {
             <div className="market-cta-group">
               <button
                 type="button"
+                className="market-loc-btn"
+                onClick={() => setCartOpen(true)}
+                aria-label="Open shopping cart"
+              >
+                <ShoppingCart size={15} /> Cart ({cart.length})
+              </button>
+              <button
+                type="button"
                 className="market-theme-btn"
                 onClick={toggleTheme}
                 aria-label={`Switch to ${dark ? "light" : "dark"} theme`}
@@ -365,8 +451,8 @@ export default function MarketplaceHome() {
                   setLocationText(e.target.value);
                   if (e.target.value.trim()) setCoords(null);
                 }}
-                placeholder="Village, town, district, or city"
-                aria-label="Search by village or city"
+                placeholder="Village, town, district, city, or PIN code"
+                aria-label="Search by village, city, or PIN code"
               />
             </label>
             <label className="market-input-wrap">
@@ -433,6 +519,34 @@ export default function MarketplaceHome() {
             </button>
           </div>
           <div className="market-view-tools">
+            <input
+              type="number"
+              className="market-select"
+              style={{ width: 88 }}
+              placeholder="Min ₹"
+              value={minPrice}
+              onChange={(e) => setMinPrice(e.target.value)}
+              aria-label="Minimum price"
+            />
+            <input
+              type="number"
+              className="market-select"
+              style={{ width: 88 }}
+              placeholder="Max ₹"
+              value={maxPrice}
+              onChange={(e) => setMaxPrice(e.target.value)}
+              aria-label="Maximum price"
+            />
+            <select
+              className="market-select"
+              aria-label="Filter by availability"
+              value={availabilityFilter}
+              onChange={(e) => setAvailabilityFilter(e.target.value)}
+            >
+              <option value="all">All available</option>
+              <option value="available">In stock</option>
+              <option value="low_stock">Low stock</option>
+            </select>
             <select
               className="market-select"
               aria-label="Sort listings"
@@ -533,7 +647,33 @@ export default function MarketplaceHome() {
                     </div>
                     <div className="listing-footer">
                       <span>Seller: <strong>{item.seller_name}</strong></span>
-                      <span>{item.availability_status_label}</span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        <Link href={`/marketplace/${item.id}`} onClick={(e) => e.stopPropagation()} style={{ color: "var(--emerald)", fontWeight: 700 }}>
+                          Details
+                        </Link>
+                        {user && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            aria-label="Save listing"
+                            onClick={(e) => { e.stopPropagation(); void toggleSaveListing(item); }}
+                            onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); void toggleSaveListing(item); } }}
+                          >
+                            <Heart size={13} fill={item.is_saved ? "#1f6b41" : "none"} />
+                          </span>
+                        )}
+                        {!item.is_owner && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            aria-label="Add to cart"
+                            onClick={(e) => { e.stopPropagation(); addToCart(item); }}
+                            onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); addToCart(item); } }}
+                          >
+                            <ShoppingCart size={13} />
+                          </span>
+                        )}
+                      </span>
                     </div>
                   </div>
                 </button>
@@ -744,6 +884,74 @@ export default function MarketplaceHome() {
               <p style={{ marginTop: 12, fontSize: 12, color: "#5c7063" }}>
                 This is your listing. Manage availability and incoming orders in <Link href="/dashboard" style={{ color: "#1f6b41", fontWeight: 700 }}>Dashboard → Marketplace</Link>.
               </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {cartOpen && (
+        <div className="market-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setCartOpen(false); }}>
+          <div className="market-modal" role="dialog" aria-modal="true" aria-labelledby="cart-modal-title">
+            <div className="market-modal-head">
+              <div>
+                <span className="section-kicker">YOUR BASKET</span>
+                <h2 id="cart-modal-title">Produce Cart ({cart.length})</h2>
+              </div>
+              <button type="button" className="market-loc-btn" onClick={() => setCartOpen(false)} aria-label="Close cart">
+                <X size={16} />
+              </button>
+            </div>
+            {cart.length === 0 ? (
+              <p style={{ fontSize: 13, color: "var(--muted)" }}>{cartMsg || "Your cart is empty. Add fresh produce from the marketplace."}</p>
+            ) : (
+              <>
+                <div style={{ display: "grid", gap: 10, marginBottom: 14 }}>
+                  {cart.map((entry) => (
+                    <div key={entry.listing.id} className="market-contact-card" style={{ margin: 0, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <div>
+                        <strong>{entry.listing.title}</strong>
+                        <div style={{ fontSize: 12 }}>
+                          {entry.quantity} {entry.listing.unit} × {currency.format(Number(entry.listing.price_per_unit))} ={" "}
+                          <strong>{currency.format(entry.quantity * Number(entry.listing.price_per_unit))}</strong>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="market-theme-btn"
+                        aria-label={`Remove ${entry.listing.title}`}
+                        onClick={() => setCart((p) => p.filter((c) => c.listing.id !== entry.listing.id))}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {user ? (
+                  <form className="market-order-form" onSubmit={(e) => void checkoutCart(e)}>
+                    <div className="market-order-row">
+                      <label>
+                        Delivery / pickup location
+                        <input name="delivery_location" defaultValue={locationText} required placeholder="Village, street, or market" />
+                      </label>
+                      <label>
+                        Contact phone
+                        <input name="contact_phone" defaultValue={user.mobile_number ?? ""} required />
+                      </label>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <strong>
+                        Total: {currency.format(cart.reduce((s, c) => s + c.quantity * Number(c.listing.price_per_unit), 0))}
+                      </strong>
+                      <button type="submit" className="market-search-btn" disabled={cartBusy}>
+                        {cartBusy ? "Placing orders…" : "Checkout all"}
+                      </button>
+                    </div>
+                    {cartMsg && <p style={{ fontSize: 12, margin: 0 }}>{cartMsg}</p>}
+                  </form>
+                ) : (
+                  <Link href="/login" className="market-search-btn">Sign in to checkout</Link>
+                )}
+              </>
             )}
           </div>
         </div>

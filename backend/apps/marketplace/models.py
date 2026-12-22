@@ -12,11 +12,14 @@ from apps.farms.models import Farm
 
 class ProduceListing(models.Model):
     class Category(models.TextChoices):
-        CROP = "crop", "Crops"
-        FRUIT = "fruit", "Fruits"
         VEGETABLE = "vegetable", "Vegetables"
+        FRUIT = "fruit", "Fruits"
         FLOWER = "flower", "Flowers"
         GRAIN = "grain", "Grains"
+        PULSE = "pulse", "Pulses"
+        SEED = "seed", "Seeds"
+        PLANT = "plant", "Plants"
+        CROP = "crop", "Crops"
         SPICE = "spice", "Spices"
         HERB = "herb", "Herbs"
         OTHER = "other", "Other"
@@ -84,6 +87,7 @@ class ProduceListing(models.Model):
     location_name = models.CharField(max_length=180, db_index=True)
     district = models.CharField(max_length=100, blank=True)
     state = models.CharField(max_length=100, blank=True)
+    postal_code = models.CharField(max_length=16, blank=True, db_index=True)
     latitude = models.FloatField(
         null=True,
         blank=True,
@@ -176,3 +180,93 @@ class ProduceOrder(models.Model):
 
     def __str__(self):
         return f"Order {self.id} · {self.listing.title} ({self.status})"
+
+
+class SavedListing(models.Model):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="saved_listings",
+    )
+    listing = models.ForeignKey(
+        ProduceListing,
+        on_delete=models.CASCADE,
+        related_name="saved_by",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = (
+            models.UniqueConstraint(fields=("user", "listing"), name="unique_saved_listing"),
+        )
+        ordering = ("-created_at",)
+
+
+class ListingEnquiry(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    listing = models.ForeignKey(
+        ProduceListing,
+        on_delete=models.CASCADE,
+        related_name="enquiries",
+    )
+    sender = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="sent_enquiries",
+    )
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="received_enquiries",
+    )
+    message = models.TextField(max_length=1000)
+    reply = models.TextField(max_length=1000, blank=True)
+    replied_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = (
+            models.Index(fields=("recipient", "-created_at")),
+            models.Index(fields=("sender", "-created_at")),
+        )
+
+
+class ListingReport(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        DISMISSED = "dismissed", "Dismissed"
+        ACTIONED = "actioned", "Listing Paused / Actioned"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    listing = models.ForeignKey(
+        ProduceListing,
+        on_delete=models.CASCADE,
+        related_name="reports",
+    )
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="listing_reports",
+    )
+    reason = models.CharField(max_length=120)
+    details = models.TextField(max_length=1000, blank=True)
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.OPEN,
+        db_index=True,
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_reports",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = (models.Index(fields=("status", "-created_at")),)
