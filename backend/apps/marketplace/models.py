@@ -123,10 +123,34 @@ class ProduceListing(models.Model):
 class ProduceOrder(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
-        CONFIRMED = "confirmed", "Confirmed"
-        READY = "ready", "Ready for Pickup / Delivery"
-        COMPLETED = "completed", "Completed"
+        ACCEPTED = "accepted", "Accepted"
+        REJECTED = "rejected", "Rejected"
+        PROCESSING = "processing", "Processing"
+        READY = "ready", "Ready"
+        SHIPPED = "shipped", "Shipped"
+        DELIVERED = "delivered", "Delivered"
         CANCELLED = "cancelled", "Cancelled"
+
+    ALLOWED_TRANSITIONS = {
+        Status.PENDING: {Status.ACCEPTED, Status.REJECTED, Status.CANCELLED},
+        Status.ACCEPTED: {Status.PROCESSING, Status.READY, Status.CANCELLED},
+        Status.PROCESSING: {Status.READY, Status.SHIPPED, Status.CANCELLED},
+        Status.READY: {Status.SHIPPED, Status.DELIVERED, Status.CANCELLED},
+        Status.SHIPPED: {Status.DELIVERED},
+        Status.REJECTED: set(),
+        Status.DELIVERED: set(),
+        Status.CANCELLED: set(),
+    }
+
+    STATUS_TIMESTAMP_FIELDS = {
+        Status.ACCEPTED: "approved_at",
+        Status.REJECTED: "rejected_at",
+        Status.PROCESSING: "processing_at",
+        Status.READY: "ready_at",
+        Status.SHIPPED: "shipped_at",
+        Status.DELIVERED: "delivered_at",
+        Status.CANCELLED: "cancelled_at",
+    }
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     listing = models.ForeignKey(
@@ -165,9 +189,19 @@ class ProduceOrder(models.Model):
         default=Status.PENDING,
         db_index=True,
     )
+    inventory_deducted = models.BooleanField(default=False)
+    rejection_reason = models.TextField(max_length=500, blank=True)
+    status_note = models.CharField(max_length=300, blank=True)
     delivery_location = models.CharField(max_length=255, blank=True)
     contact_phone = models.CharField(max_length=24, blank=True)
     notes = models.TextField(blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    processing_at = models.DateTimeField(null=True, blank=True)
+    ready_at = models.DateTimeField(null=True, blank=True)
+    shipped_at = models.DateTimeField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -181,6 +215,70 @@ class ProduceOrder(models.Model):
 
     def __str__(self):
         return f"Order {self.id} · {self.listing.title} ({self.status})"
+
+
+class OrderStatusHistory(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order = models.ForeignKey(
+        ProduceOrder,
+        on_delete=models.CASCADE,
+        related_name="status_history",
+    )
+    from_status = models.CharField(max_length=16, blank=True)
+    to_status = models.CharField(max_length=16)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="order_status_changes",
+    )
+    note = models.TextField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at",)
+        indexes = (models.Index(fields=("order", "created_at")),)
+
+    def __str__(self):
+        return f"{self.order_id}: {self.from_status or 'new'} -> {self.to_status}"
+
+
+class MarketplaceNotification(models.Model):
+    class Type(models.TextChoices):
+        ORDER_REQUEST = "order_request", "Order Request"
+        ORDER_STATUS = "order_status", "Order Status Update"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="marketplace_notifications",
+    )
+    order = models.ForeignKey(
+        ProduceOrder,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="notifications",
+    )
+    notification_type = models.CharField(
+        max_length=32,
+        choices=Type.choices,
+        default=Type.ORDER_STATUS,
+        db_index=True,
+    )
+    title = models.CharField(max_length=160)
+    message = models.TextField(max_length=600)
+    is_read = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = (models.Index(fields=("recipient", "is_read", "-created_at")),)
+
+    def __str__(self):
+        return f"{self.title} -> {self.recipient_id}"
 
 
 class SavedListing(models.Model):

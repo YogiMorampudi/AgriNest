@@ -20,23 +20,56 @@ import { GlassButton, GlassCard, GlassModal } from "./glass";
 import type { ListingRecord, ProduceCategory } from "@/components/marketplace/marketplace-home";
 import "@/components/marketplace/marketplace.css";
 
+interface OrderStatusHistoryItem {
+  id: string;
+  from_status: string;
+  to_status: string;
+  to_status_label: string;
+  changed_by_name: string;
+  note: string;
+  created_at: string;
+}
+
+type OrderStatus =
+  | "pending"
+  | "accepted"
+  | "rejected"
+  | "processing"
+  | "ready"
+  | "shipped"
+  | "delivered"
+  | "cancelled";
+
 interface OrderRecord {
   id: string;
   listing_title: string;
   listing_unit: string;
   listing_location: string;
+  listing_available_quantity?: string;
   buyer_name: string;
+  buyer_email?: string;
   seller_name: string;
+  seller_email?: string;
+  seller_phone?: string;
   user_role: "buyer" | "seller";
   quantity: string;
   unit_price: string;
   total_price: string;
-  status: "pending" | "confirmed" | "ready" | "completed" | "cancelled";
+  status: OrderStatus;
   status_label: string;
+  rejection_reason?: string;
+  status_note?: string;
   delivery_location: string;
   contact_phone: string;
   notes: string;
+  allowed_next_statuses?: OrderStatus[];
+  status_history?: OrderStatusHistoryItem[];
   created_at: string;
+  updated_at?: string;
+}
+
+function formatDateTime(value: string) {
+  return new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
 }
 
 const categories: { value: ProduceCategory; label: string }[] = [
@@ -80,6 +113,10 @@ export default function MarketplacePanel() {
   const [latVal, setLatVal] = useState("");
   const [lngVal, setLngVal] = useState("");
   const [locationInput, setLocationInput] = useState("");
+  const [rejectOrder, setRejectOrder] = useState<OrderRecord | null>(null);
+  const [rejectionReason, setRejectionReason] = useState("");
+  const [rejectError, setRejectError] = useState("");
+  const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -216,21 +253,69 @@ export default function MarketplacePanel() {
     }
   }
 
-  async function updateOrderStatus(orderId: string, status: OrderRecord["status"]) {
+  async function updateOrderStatus(
+    orderId: string,
+    status: OrderStatus,
+    extra: { rejection_reason?: string; note?: string } = {},
+  ) {
     setSaving(true);
     setError("");
+    setNotice("");
     try {
-      await authRequest<OrderRecord>(`/api/v1/marketplace/orders/${orderId}/`, {
+      const updated = await authRequest<OrderRecord>(`/api/v1/marketplace/orders/${orderId}/`, {
         method: "PATCH",
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, ...extra }),
       });
-      setNotice(`Order updated to ${status}.`);
+      setNotice(`Order updated to ${updated.status_label}. Buyer has been notified.`);
+      setRejectOrder(null);
+      setRejectionReason("");
+      setRejectError("");
       await loadAll();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not update order.");
+      const message = reason instanceof Error ? reason.message : "Could not update order.";
+      if (status === "rejected") setRejectError(message);
+      else setError(message);
     } finally {
       setSaving(false);
     }
+  }
+
+  async function submitRejection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!rejectOrder) return;
+    const reason = rejectionReason.trim();
+    if (!reason) {
+      setRejectError("Rejection reason is required.");
+      return;
+    }
+    await updateOrderStatus(rejectOrder.id, "rejected", { rejection_reason: reason });
+  }
+
+  function toggleHistory(orderId: string) {
+    setExpandedHistory((prev) => ({ ...prev, [orderId]: !prev[orderId] }));
+  }
+
+  function renderOrderHistory(order: OrderRecord) {
+    const history = order.status_history ?? [];
+    if (!history.length) return null;
+    const isOpen = Boolean(expandedHistory[order.id]);
+    return (
+      <div className="order-history">
+        <button type="button" className="order-history-toggle" onClick={() => toggleHistory(order.id)}>
+          {isOpen ? "Hide order history" : `View order history (${history.length})`}
+        </button>
+        {isOpen && history.map((entry) => (
+          <div className="order-history-item" key={entry.id}>
+            <div>
+              <strong>{entry.to_status_label}</strong>
+              {entry.changed_by_name ? ` · ${entry.changed_by_name}` : ""}
+              {entry.note ? ` — ${entry.note}` : ""}
+            </div>
+            <small>{formatDateTime(entry.created_at)}</small>
+          </div>
+        ))}
+      </div>
+    );
   }
 
   return (
@@ -315,25 +400,70 @@ export default function MarketplacePanel() {
                   <span className="farm-record-icon"><ShoppingBag size={17} /></span>
                   <div className="activity-entry-title">
                     <h2>{order.listing_title} — {order.quantity} {order.listing_unit}</h2>
-                    <p>Buyer: {order.buyer_name} · {order.contact_phone} · {order.delivery_location}</p>
+                    <p>
+                      Buyer: <strong>{order.buyer_name}</strong>
+                      {order.buyer_email ? ` · ${order.buyer_email}` : ""}
+                      {order.contact_phone ? ` · ${order.contact_phone}` : ""}
+                      {order.delivery_location ? ` · ${order.delivery_location}` : ""}
+                    </p>
                   </div>
-                  <span className="record-badge">{order.status_label}</span>
+                  <span className={`record-badge order-status-${order.status}`}>{order.status_label}</span>
                 </div>
                 <div className="activity-entry-meta">
+                  <span>Requested price: <strong>{currency.format(Number(order.unit_price))}/{order.listing_unit}</strong></span>
                   <span>Total: <strong>{currency.format(Number(order.total_price))}</strong></span>
+                  <span>Placed: <strong>{formatDateTime(order.created_at)}</strong></span>
                   {order.status === "pending" && (
-                    <GlassButton onClick={() => void updateOrderStatus(order.id, "confirmed")} disabled={saving}>Confirm</GlassButton>
+                    <>
+                      <GlassButton onClick={() => void updateOrderStatus(order.id, "accepted")} disabled={saving}>
+                        Approve
+                      </GlassButton>
+                      <GlassButton
+                        variant="quiet"
+                        onClick={() => {
+                          setRejectOrder(order);
+                          setRejectionReason("");
+                          setRejectError("");
+                        }}
+                        disabled={saving}
+                      >
+                        Reject
+                      </GlassButton>
+                    </>
                   )}
-                  {order.status === "confirmed" && (
-                    <GlassButton onClick={() => void updateOrderStatus(order.id, "ready")} disabled={saving}>Mark Ready</GlassButton>
+                  {(order.status === "accepted") && (
+                    <GlassButton onClick={() => void updateOrderStatus(order.id, "processing")} disabled={saving}>
+                      Start Processing
+                    </GlassButton>
                   )}
-                  {order.status === "ready" && (
-                    <GlassButton onClick={() => void updateOrderStatus(order.id, "completed")} disabled={saving}>Complete</GlassButton>
+                  {(order.status === "accepted" || order.status === "processing") && (
+                    <GlassButton variant="quiet" onClick={() => void updateOrderStatus(order.id, "ready")} disabled={saving}>
+                      Mark Ready
+                    </GlassButton>
                   )}
-                  {(order.status === "pending" || order.status === "confirmed") && (
-                    <GlassButton variant="quiet" onClick={() => void updateOrderStatus(order.id, "cancelled")} disabled={saving}>Cancel</GlassButton>
+                  {(order.status === "processing" || order.status === "ready") && (
+                    <GlassButton onClick={() => void updateOrderStatus(order.id, "shipped")} disabled={saving}>
+                      Mark Shipped
+                    </GlassButton>
+                  )}
+                  {(order.status === "ready" || order.status === "shipped") && (
+                    <GlassButton onClick={() => void updateOrderStatus(order.id, "delivered")} disabled={saving}>
+                      Mark Delivered
+                    </GlassButton>
+                  )}
+                  {(order.status === "accepted" || order.status === "processing" || order.status === "ready") && (
+                    <GlassButton variant="quiet" onClick={() => void updateOrderStatus(order.id, "cancelled")} disabled={saving}>
+                      Cancel
+                    </GlassButton>
                   )}
                 </div>
+                {order.notes && <p className="order-note-inline">Buyer note: {order.notes}</p>}
+                {order.status === "rejected" && order.rejection_reason && (
+                  <div className="order-rejection-box">
+                    <strong>Rejection reason:</strong> {order.rejection_reason}
+                  </div>
+                )}
+                {renderOrderHistory(order)}
               </GlassCard>
             ))}
           </div>
@@ -341,7 +471,7 @@ export default function MarketplacePanel() {
           <div className="farms-empty glass-card">
             <span className="farms-empty-icon"><ShoppingBag size={24} /></span>
             <h2>No incoming orders yet</h2>
-            <p>Orders placed by buyers on your listings will appear here.</p>
+            <p>Order requests placed by buyers on your listings will appear here for approval.</p>
           </div>
         )
       ) : myOrders.length > 0 ? (
@@ -352,18 +482,32 @@ export default function MarketplacePanel() {
                 <span className="farm-record-icon"><ShoppingBag size={17} /></span>
                 <div className="activity-entry-title">
                   <h2>{order.listing_title} — {order.quantity} {order.listing_unit}</h2>
-                  <p>Seller: {order.seller_name} · {order.listing_location}</p>
+                  <p>
+                    Seller: <strong>{order.seller_name}</strong> · {order.listing_location}
+                    {order.seller_phone ? ` · ${order.seller_phone}` : ""}
+                  </p>
                 </div>
-                <span className="record-badge">{order.status_label}</span>
+                <span className={`record-badge order-status-${order.status}`}>{order.status_label}</span>
               </div>
               <div className="activity-entry-meta">
+                <span>Requested price: <strong>{currency.format(Number(order.unit_price))}/{order.listing_unit}</strong></span>
                 <span>Total: <strong>{currency.format(Number(order.total_price))}</strong></span>
+                <span>Placed: <strong>{formatDateTime(order.created_at)}</strong></span>
                 {order.status === "pending" && (
                   <GlassButton variant="quiet" onClick={() => void updateOrderStatus(order.id, "cancelled")} disabled={saving}>
-                    Cancel order
+                    Cancel request
                   </GlassButton>
                 )}
               </div>
+              {order.status === "pending" && (
+                <p className="order-note-inline">Awaiting seller approval. Your order is confirmed only after seller acceptance.</p>
+              )}
+              {order.status === "rejected" && order.rejection_reason && (
+                <div className="order-rejection-box">
+                  <strong>Rejection reason:</strong> {order.rejection_reason}
+                </div>
+              )}
+              {renderOrderHistory(order)}
             </GlassCard>
           ))}
         </div>
@@ -371,9 +515,36 @@ export default function MarketplacePanel() {
         <div className="farms-empty glass-card">
           <span className="farms-empty-icon"><ShoppingBag size={24} /></span>
           <h2>No orders placed yet</h2>
-          <p>Browse nearby fresh produce on the AgriNest home page to place your first order.</p>
+          <p>Browse nearby fresh produce on the AgriNest Marketplace to send your first order request.</p>
         </div>
       )}
+
+      <GlassModal
+        open={Boolean(rejectOrder)}
+        title="Reject order request"
+        eyebrow="SELLER APPROVAL"
+        onClose={() => { if (!saving) { setRejectOrder(null); setRejectionReason(""); setRejectError(""); } }}
+        onSubmit={submitRejection}
+        submitLabel="Confirm rejection"
+        submitting={saving}
+      >
+        {rejectError && <p className="farms-error modal-farm-error" role="alert"><AlertCircle size={15} />{rejectError}</p>}
+        <p style={{ margin: "0 0 12px", fontSize: 13 }}>
+          Provide a reason for rejecting <strong>{rejectOrder?.listing_title}</strong> ({rejectOrder?.quantity} {rejectOrder?.listing_unit}) requested by <strong>{rejectOrder?.buyer_name}</strong>. The buyer will be notified immediately.
+        </p>
+        <label className="modal-field">
+          <span>Rejection reason</span>
+          <textarea
+            value={rejectionReason}
+            onChange={(e) => setRejectionReason(e.target.value)}
+            maxLength={500}
+            rows={3}
+            required
+            placeholder="e.g. Harvest delayed due to rain, insufficient quality stock…"
+            autoFocus
+          />
+        </label>
+      </GlassModal>
 
       <GlassModal
         open={modalOpen}

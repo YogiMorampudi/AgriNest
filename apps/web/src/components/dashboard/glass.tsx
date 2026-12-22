@@ -188,12 +188,30 @@ export function GlassSearch(props: InputHTMLAttributes<HTMLInputElement>) {
   );
 }
 
+export interface NotificationItem {
+  id: string;
+  order: string | null;
+  notification_type: string;
+  title: string;
+  message: string;
+  is_read: boolean;
+  created_at: string;
+}
+
 export function GlassNotification({
   open,
   onClick,
+  notifications = [],
+  unreadCount = 0,
+  onMarkRead,
+  onMarkAllRead,
 }: {
   open: boolean;
   onClick: () => void;
+  notifications?: NotificationItem[];
+  unreadCount?: number;
+  onMarkRead?: (item: NotificationItem) => void;
+  onMarkAllRead?: () => void;
 }) {
   return (
     <div className="notification-wrap">
@@ -205,12 +223,43 @@ export function GlassNotification({
         aria-expanded={open}
       >
         <Bell size={18} />
-        <span className="notification-dot" />
+        {unreadCount > 0 && (
+          <span className="notification-badge" aria-label={`${unreadCount} unread notifications`}>
+            {unreadCount > 9 ? "9+" : unreadCount}
+          </span>
+        )}
       </GlassButton>
       {open && (
-        <div className="notification-popover glass-card" role="status">
-          <strong>You&apos;re all caught up</strong>
-          <span>New farm reminders will show here.</span>
+        <div className="notification-popover glass-card" role="region" aria-label="Notifications">
+          <div className="notification-popover-head">
+            <strong>Notifications {unreadCount > 0 ? `(${unreadCount})` : ""}</strong>
+            {unreadCount > 0 && onMarkAllRead && (
+              <button type="button" className="notification-read-all" onClick={onMarkAllRead}>
+                Mark all read
+              </button>
+            )}
+          </div>
+          {notifications.length === 0 ? (
+            <div className="notification-empty">
+              <strong>You&apos;re all caught up</strong>
+              <span>Order approvals, rejections, and delivery updates will show here.</span>
+            </div>
+          ) : (
+            <div className="notification-list">
+              {notifications.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`notification-item ${item.is_read ? "" : "is-unread"}`}
+                  onClick={() => onMarkRead?.(item)}
+                >
+                  <strong>{item.title}</strong>
+                  <span>{item.message}</span>
+                  <small>{new Date(item.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</small>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -391,6 +440,10 @@ export function GlassNavbar({
   searchProps,
   notificationOpen,
   onNotification,
+  notifications,
+  unreadCount,
+  onMarkRead,
+  onMarkAllRead,
   pageTitle,
 }: {
   onMenu: () => void;
@@ -399,6 +452,10 @@ export function GlassNavbar({
   searchProps: InputHTMLAttributes<HTMLInputElement>;
   notificationOpen: boolean;
   onNotification: () => void;
+  notifications?: NotificationItem[];
+  unreadCount?: number;
+  onMarkRead?: (item: NotificationItem) => void;
+  onMarkAllRead?: () => void;
   pageTitle: string;
 }) {
   return (
@@ -408,7 +465,14 @@ export function GlassNavbar({
       <div className="navbar-tools">
         <GlassSearch {...searchProps} placeholder="Search your workspace" aria-label="Search dashboard navigation" />
         {themeToggle}
-        <GlassNotification open={notificationOpen} onClick={onNotification} />
+        <GlassNotification
+          open={notificationOpen}
+          onClick={onNotification}
+          notifications={notifications}
+          unreadCount={unreadCount}
+          onMarkRead={onMarkRead}
+          onMarkAllRead={onMarkAllRead}
+        />
         <span className="navbar-weather"><CloudSun size={17} /><strong>24°</strong><span>Clear skies</span></span>
         <span className={`theme-label ${dark ? "theme-label-dark" : ""}`}>{dark ? "Night" : "Day"} view</span>
       </div>

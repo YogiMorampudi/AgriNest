@@ -17,11 +17,20 @@ from apps.accounts.models import AccountProfile
 from apps.crops.models import Crop
 from apps.farms.models import Farm
 from apps.farms.views import _private_file_response
-from .models import ListingEnquiry, ListingReport, ProduceListing, ProduceOrder, SavedListing
+from .models import (
+    ListingEnquiry,
+    ListingReport,
+    MarketplaceNotification,
+    OrderStatusHistory,
+    ProduceListing,
+    ProduceOrder,
+    SavedListing,
+)
 from .permissions import IsOrderParticipant, IsSellerOrReadOnly, IsSuperAdmin
 from .serializers import (
     ListingEnquirySerializer,
     ListingReportSerializer,
+    MarketplaceNotificationSerializer,
     OrderStatusUpdateSerializer,
     ProduceListingSerializer,
     ProduceOrderSerializer,
@@ -311,6 +320,10 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
             "buyer__account_profile",
             "seller",
             "seller__account_profile",
+        ).prefetch_related(
+            "status_history",
+            "status_history__changed_by",
+            "status_history__changed_by__account_profile",
         )
         if self.request.user.is_superuser:
             base = qs
@@ -355,13 +368,8 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            listing.quantity_available = (listing.quantity_available - qty).quantize(Decimal("0.01"))
-            if listing.quantity_available <= 0:
-                listing.availability_status = ProduceListing.AvailabilityStatus.SOLD_OUT
-            elif listing.quantity_available <= listing.min_order_quantity:
-                listing.availability_status = ProduceListing.AvailabilityStatus.LOW_STOCK
-            listing.save(update_fields=("quantity_available", "availability_status", "updated_at"))
-
+            # Placing an order creates a PENDING request only.
+            # Inventory is NOT deducted until the seller explicitly approves the order.
             unit_price = listing.price_per_unit
             total_price = (qty * unit_price).quantize(Decimal("0.01"))
             order = ProduceOrder.objects.create(
@@ -371,9 +379,29 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                 quantity=qty,
                 unit_price=unit_price,
                 total_price=total_price,
+                status=ProduceOrder.Status.PENDING,
+                inventory_deducted=False,
                 delivery_location=serializer.validated_data.get("delivery_location", ""),
                 contact_phone=serializer.validated_data.get("contact_phone", ""),
                 notes=serializer.validated_data.get("notes", ""),
+            )
+            OrderStatusHistory.objects.create(
+                order=order,
+                from_status="",
+                to_status=ProduceOrder.Status.PENDING,
+                changed_by=request.user,
+                note="Order request placed — awaiting seller approval.",
+            )
+            buyer_name = _user_display_name(request.user)
+            MarketplaceNotification.objects.create(
+                recipient=listing.seller,
+                order=order,
+                notification_type=MarketplaceNotification.Type.ORDER_REQUEST,
+                title="New order request",
+                message=(
+                    f"{buyer_name} requested {qty} {listing.unit} of {listing.title} "
+                    f"(₹{total_price}). Approve or reject in Dashboard → Marketplace."
+                ),
             )
         order = self.get_queryset().get(pk=order.pk)
         return Response(self.get_serializer(order).data, status=status.HTTP_201_CREATED)
@@ -383,43 +411,220 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
         serializer = OrderStatusUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         new_status = serializer.validated_data["status"]
-
-        if order.status in (ProduceOrder.Status.COMPLETED, ProduceOrder.Status.CANCELLED):
-            return Response(
-                {"detail": f"Cannot change status of a {order.status} order."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        is_seller = order.seller_id == request.user.pk or request.user.is_superuser
-        is_buyer = order.buyer_id == request.user.pk
-
-        if new_status == ProduceOrder.Status.CANCELLED:
-            if not is_seller and not (is_buyer and order.status == ProduceOrder.Status.PENDING):
-                return Response(
-                    {"detail": "You can only cancel a pending order."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-        elif not is_seller:
-            return Response(
-                {"detail": "Only the seller can update order fulfillment status."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        rejection_reason = (serializer.validated_data.get("rejection_reason") or "").strip()
+        note = (serializer.validated_data.get("note") or "").strip()
+        status_labels = dict(ProduceOrder.Status.choices)
 
         with transaction.atomic():
-            locked_order = ProduceOrder.objects.select_for_update().get(pk=order.pk)
-            if new_status == ProduceOrder.Status.CANCELLED and locked_order.status != ProduceOrder.Status.CANCELLED:
+            locked_order = ProduceOrder.objects.select_for_update().select_related("listing", "buyer", "seller").get(pk=order.pk)
+            old_status = locked_order.status
+            is_seller = locked_order.seller_id == request.user.pk or request.user.is_superuser
+            is_buyer = locked_order.buyer_id == request.user.pk
+
+            if new_status == ProduceOrder.Status.ACCEPTED and old_status == ProduceOrder.Status.ACCEPTED:
+                return Response(
+                    {"detail": "This order has already been accepted."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if new_status == old_status:
+                return Response(
+                    {"detail": f"Order is already {status_labels.get(old_status, old_status)}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if old_status in (
+                ProduceOrder.Status.REJECTED,
+                ProduceOrder.Status.DELIVERED,
+                ProduceOrder.Status.CANCELLED,
+            ):
+                return Response(
+                    {"detail": f"Cannot change status of a {status_labels.get(old_status, old_status).lower()} order."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if new_status == ProduceOrder.Status.CANCELLED:
+                if is_seller:
+                    if old_status == ProduceOrder.Status.PENDING:
+                        return Response(
+                            {"detail": "Reject pending order requests with a rejection reason instead of cancelling."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                elif not (is_buyer and old_status == ProduceOrder.Status.PENDING):
+                    return Response(
+                        {"detail": "You can only cancel a pending order request."},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            elif not is_seller:
+                return Response(
+                    {"detail": "Only the seller can approve, reject, or update order delivery status."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            allowed_next = ProduceOrder.ALLOWED_TRANSITIONS.get(old_status, set())
+            if new_status not in allowed_next:
+                return Response(
+                    {
+                        "detail": (
+                            f"Cannot change order status from {status_labels.get(old_status, old_status)} "
+                            f"to {status_labels.get(new_status, new_status)}."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if new_status == ProduceOrder.Status.REJECTED and not rejection_reason:
+                return Response(
+                    {"rejection_reason": ["Rejection reason is required when rejecting an order."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            update_fields = ["status", "updated_at"]
+            if new_status == ProduceOrder.Status.ACCEPTED:
+                listing = ProduceListing.objects.select_for_update().get(pk=locked_order.listing_id)
+                if not locked_order.inventory_deducted:
+                    if locked_order.quantity > listing.quantity_available:
+                        return Response(
+                            {
+                                "detail": (
+                                    f"Insufficient stock to approve this order. "
+                                    f"Only {listing.quantity_available} {listing.unit} available."
+                                )
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    listing.quantity_available = (listing.quantity_available - locked_order.quantity).quantize(
+                        Decimal("0.01")
+                    )
+                    if listing.quantity_available <= 0:
+                        listing.availability_status = ProduceListing.AvailabilityStatus.SOLD_OUT
+                    elif listing.quantity_available <= listing.min_order_quantity:
+                        listing.availability_status = ProduceListing.AvailabilityStatus.LOW_STOCK
+                    listing.save(update_fields=("quantity_available", "availability_status", "updated_at"))
+                    locked_order.inventory_deducted = True
+                    update_fields.append("inventory_deducted")
+
+            elif new_status in (ProduceOrder.Status.REJECTED, ProduceOrder.Status.CANCELLED) and locked_order.inventory_deducted:
                 listing = ProduceListing.objects.select_for_update().get(pk=locked_order.listing_id)
                 listing.quantity_available = (listing.quantity_available + locked_order.quantity).quantize(
                     Decimal("0.01")
                 )
                 if listing.availability_status == ProduceListing.AvailabilityStatus.SOLD_OUT:
                     listing.availability_status = ProduceListing.AvailabilityStatus.AVAILABLE
+                elif (
+                    listing.availability_status == ProduceListing.AvailabilityStatus.LOW_STOCK
+                    and listing.quantity_available > listing.min_order_quantity
+                ):
+                    listing.availability_status = ProduceListing.AvailabilityStatus.AVAILABLE
                 listing.save(update_fields=("quantity_available", "availability_status", "updated_at"))
+                locked_order.inventory_deducted = False
+                update_fields.append("inventory_deducted")
+
+            now = timezone.now()
+            ts_field = ProduceOrder.STATUS_TIMESTAMP_FIELDS.get(new_status)
+            if ts_field:
+                setattr(locked_order, ts_field, now)
+                update_fields.append(ts_field)
+
             locked_order.status = new_status
-            locked_order.save(update_fields=("status", "updated_at"))
+            if new_status == ProduceOrder.Status.REJECTED:
+                locked_order.rejection_reason = rejection_reason
+                update_fields.append("rejection_reason")
+            if note:
+                locked_order.status_note = note
+                update_fields.append("status_note")
+            locked_order.save(update_fields=update_fields)
+
+            history_note = rejection_reason if new_status == ProduceOrder.Status.REJECTED else note
+            OrderStatusHistory.objects.create(
+                order=locked_order,
+                from_status=old_status,
+                to_status=new_status,
+                changed_by=request.user,
+                note=history_note,
+            )
+
+            listing_title = locked_order.listing.title
+            unit = locked_order.listing.unit
+            new_label = status_labels.get(new_status, new_status)
+            if new_status == ProduceOrder.Status.CANCELLED and is_buyer and not is_seller:
+                buyer_name = _user_display_name(request.user)
+                MarketplaceNotification.objects.create(
+                    recipient=locked_order.seller,
+                    order=locked_order,
+                    notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                    title="Order request cancelled",
+                    message=f"{buyer_name} cancelled their pending order for {listing_title}.",
+                )
+            else:
+                if new_status == ProduceOrder.Status.ACCEPTED:
+                    title = "Order accepted"
+                    msg = (
+                        f"Seller accepted your order for {locked_order.quantity} {unit} of "
+                        f"{listing_title} (₹{locked_order.total_price})."
+                    )
+                elif new_status == ProduceOrder.Status.REJECTED:
+                    title = "Order rejected"
+                    msg = (
+                        f"Seller rejected your order for {listing_title}. "
+                        f"Reason: {rejection_reason}"
+                    )
+                else:
+                    title = f"Order {new_label}"
+                    msg = f"Your order for {listing_title} is now {new_label}."
+                    if note:
+                        msg = f"{msg} Note: {note}"
+                MarketplaceNotification.objects.create(
+                    recipient=locked_order.buyer,
+                    order=locked_order,
+                    notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                    title=title,
+                    message=msg,
+                )
 
         order = self.get_queryset().get(pk=order.pk)
         return Response(self.get_serializer(order).data)
+
+
+class MarketplaceNotificationViewSet(viewsets.ReadOnlyModelViewSet):
+    serializer_class = MarketplaceNotificationSerializer
+    queryset = MarketplaceNotification.objects.none()
+    permission_classes = (IsAuthenticated,)
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return MarketplaceNotification.objects.none()
+        return MarketplaceNotification.objects.filter(recipient=self.request.user)
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        unread_count = queryset.filter(is_read=False).count()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            response = self.get_paginated_response(self.get_serializer(page, many=True).data)
+            response.data["unread_count"] = unread_count
+            return response
+        return Response({
+            "count": queryset.count(),
+            "unread_count": unread_count,
+            "results": self.get_serializer(queryset, many=True).data,
+        })
+
+    @action(detail=True, methods=["post"], url_path="read")
+    def mark_read(self, request, pk=None):
+        notification = self.get_object()
+        if not notification.is_read:
+            notification.is_read = True
+            notification.save(update_fields=("is_read",))
+        unread_count = self.get_queryset().filter(is_read=False).count()
+        return Response({
+            **self.get_serializer(notification).data,
+            "unread_count": unread_count,
+        })
+
+    @action(detail=False, methods=["post"], url_path="read-all")
+    def mark_all_read(self, request):
+        self.get_queryset().filter(is_read=False).update(is_read=True)
+        return Response({"unread_count": 0})
 
 
 class ListingEnquiryViewSet(viewsets.ModelViewSet):
@@ -482,7 +687,9 @@ class AdminMarketplaceOverviewView(APIView):
                 ProduceListing.AvailabilityStatus.LOW_STOCK,
             )
         ).count()
-        order_agg = ProduceOrder.objects.exclude(status=ProduceOrder.Status.CANCELLED).aggregate(
+        order_agg = ProduceOrder.objects.exclude(
+            status__in=(ProduceOrder.Status.CANCELLED, ProduceOrder.Status.REJECTED)
+        ).aggregate(
             total_orders=Count("id"),
             gmv=Sum("total_price"),
         )

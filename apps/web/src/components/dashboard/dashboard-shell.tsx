@@ -43,6 +43,7 @@ import {
   GlassStatCard,
   ThemeToggle,
   type DashboardSection,
+  type NotificationItem,
 } from "./glass";
 import FarmsPanel from "./farms-panel";
 import CropsPanel from "./crops-panel";
@@ -238,6 +239,74 @@ export default function DashboardShell() {
   const [tasks, setTasks] = useState(initialTasks);
   const [liveStats, setLiveStats] = useState<LiveOverviewStats>(emptyLiveStats);
   const [activityFarmFilter, setActivityFarmFilter] = useState("all");
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const loadNotifications = useCallback(async () => {
+    if (!user) return;
+    try {
+      const data = await authRequest<{ results: NotificationItem[]; unread_count: number }>(
+        "/api/v1/marketplace/notifications/",
+      );
+      setNotifications(data.results ?? []);
+      setUnreadCount(data.unread_count ?? 0);
+    } catch {
+      // Keep previous notifications on transient error.
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const fetchLatest = () => {
+      void authRequest<{ results: NotificationItem[]; unread_count: number }>(
+        "/api/v1/marketplace/notifications/",
+      )
+        .then((data) => {
+          if (!active) return;
+          setNotifications(data.results ?? []);
+          setUnreadCount(data.unread_count ?? 0);
+        })
+        .catch(() => {
+          // Keep previous notifications on transient error.
+        });
+    };
+    fetchLatest();
+    const timer = window.setInterval(fetchLatest, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user]);
+
+  async function markNotificationRead(item: NotificationItem) {
+    if (!item.is_read) {
+      try {
+        const res = await authRequest<{ unread_count: number }>(
+          `/api/v1/marketplace/notifications/${item.id}/read/`,
+          { method: "POST" },
+        );
+        setNotifications((prev) => prev.map((n) => n.id === item.id ? { ...n, is_read: true } : n));
+        setUnreadCount(res.unread_count);
+      } catch {
+        // Ignore transient error.
+      }
+    }
+    if (item.order) {
+      setNotificationOpen(false);
+      setActiveSection("marketplace");
+    }
+  }
+
+  async function markAllNotificationsRead() {
+    try {
+      await authRequest("/api/v1/marketplace/notifications/read-all/", { method: "POST" });
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+      setUnreadCount(0);
+    } catch {
+      // Ignore transient error.
+    }
+  }
 
   const refreshSummary = useCallback(async () => {
     if (!user) return;
@@ -333,7 +402,17 @@ export default function DashboardShell() {
           dark={dark}
           searchProps={{ value: search, onChange: (event) => setSearch(event.target.value) }}
           notificationOpen={notificationOpen}
-          onNotification={() => setNotificationOpen((value) => !value)}
+          onNotification={() => {
+            setNotificationOpen((value) => {
+              const next = !value;
+              if (next) void loadNotifications();
+              return next;
+            });
+          }}
+          notifications={notifications}
+          unreadCount={unreadCount}
+          onMarkRead={(item) => void markNotificationRead(item)}
+          onMarkAllRead={() => void markAllNotificationsRead()}
           pageTitle={currentLabel}
         />
         <main className="dashboard-content">

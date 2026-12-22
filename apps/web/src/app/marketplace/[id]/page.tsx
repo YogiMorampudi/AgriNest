@@ -148,7 +148,9 @@ function ListingDetailContent() {
           notes: orderNotes.trim(),
         }),
       });
-      setOrderMsg(`Order placed (${currency.format(Number(res.total_price))}) · ${res.status_label}`);
+      setOrderMsg(
+        `Order request sent (${currency.format(Number(res.total_price))}) · ${res.status_label} (awaiting seller approval)`,
+      );
       void loadItem();
     } catch (reason) {
       setOrderErr(reason instanceof Error ? reason.message : "Could not place order.");
@@ -303,7 +305,7 @@ function ListingDetailContent() {
                     <textarea rows={2} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} />
                   </label>
                   <button type="submit" className="market-search-btn" disabled={orderBusy}>
-                    {orderBusy ? "Placing…" : `Order · ${currency.format((Number(orderQty) || 0) * Number(item.price_per_unit))}`}
+                    {orderBusy ? "Sending…" : `Request order · ${currency.format((Number(orderQty) || 0) * Number(item.price_per_unit))}`}
                   </button>
                   {orderErr && <p className="farms-error">{orderErr}</p>}
                   {orderMsg && <p className="farms-notice"><CheckCircle2 size={14} /> {orderMsg}</p>}

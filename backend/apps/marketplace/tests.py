@@ -279,28 +279,56 @@ class MarketplaceFlowTests(APITestCase):
             format="json",
         )
         self.assertEqual(order_res.status_code, 201)
+        self.assertEqual(order_res.data["status"], ProduceOrder.Status.PENDING)
         self.assertEqual(order_res.data["total_price"], "400.00")
+        self.assertFalse(order_res.data["inventory_deducted"])
+        self.assertEqual(len(order_res.data["status_history"]), 1)
         order_id = order_res.data["id"]
 
+        # Stock is NOT deducted on order request placement — only on seller approval!
         listing = ProduceListing.objects.get(pk=listing_id)
-        self.assertEqual(listing.quantity_available, Decimal("0.00"))
-        self.assertEqual(listing.availability_status, ProduceListing.AvailabilityStatus.SOLD_OUT)
+        self.assertEqual(listing.quantity_available, Decimal("10.00"))
+        self.assertEqual(listing.availability_status, ProduceListing.AvailabilityStatus.AVAILABLE)
 
-        # Buyer cannot mark order confirmed
+        # Buyer cannot approve, reject, or update delivery status
+        for forbidden_status in (
+            ProduceOrder.Status.ACCEPTED,
+            ProduceOrder.Status.REJECTED,
+            ProduceOrder.Status.PROCESSING,
+            ProduceOrder.Status.READY,
+            ProduceOrder.Status.SHIPPED,
+            ProduceOrder.Status.DELIVERED,
+        ):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/v1/marketplace/orders/{order_id}/",
+                    {"status": forbidden_status},
+                    format="json",
+                ).status_code,
+                403,
+            )
+
+        # Unrelated user cannot see or update order or seller notifications
+        self.client.force_authenticate(user=self.other)
+        self.assertEqual(self.client.get("/api/v1/marketplace/orders/").data["count"], 0)
         self.assertEqual(
             self.client.patch(
                 f"/api/v1/marketplace/orders/{order_id}/",
-                {"status": ProduceOrder.Status.CONFIRMED},
+                {"status": ProduceOrder.Status.ACCEPTED},
                 format="json",
             ).status_code,
-            403,
+            404,
         )
+        self.assertEqual(self.client.get("/api/v1/marketplace/notifications/").data["count"], 0)
 
-        # Unrelated user cannot see or update order
-        self.client.force_authenticate(user=self.other)
-        self.assertEqual(self.client.get("/api/v1/marketplace/orders/").data["count"], 0)
+        # Seller received new order request notification
+        self.client.force_authenticate(user=self.seller)
+        seller_notifs = self.client.get("/api/v1/marketplace/notifications/")
+        self.assertEqual(seller_notifs.status_code, 200)
+        self.assertEqual(seller_notifs.data["unread_count"], 1)
+        self.assertEqual(seller_notifs.data["results"][0]["title"], "New order request")
 
-        # Buyer cancels pending order -> stock restored!
+        # Buyer cancels pending order -> stock remains 10.00, seller notified
         self.client.force_authenticate(user=self.buyer)
         cancelled = self.client.patch(
             f"/api/v1/marketplace/orders/{order_id}/",
@@ -308,36 +336,124 @@ class MarketplaceFlowTests(APITestCase):
             format="json",
         )
         self.assertEqual(cancelled.status_code, 200)
+        self.assertIsNotNone(cancelled.data["cancelled_at"])
         listing.refresh_from_db()
         self.assertEqual(listing.quantity_available, Decimal("10.00"))
-        self.assertEqual(listing.availability_status, ProduceListing.AvailabilityStatus.AVAILABLE)
 
-        # Second order confirmed & completed by seller
-        second = self.client.post(
+        # Two overlapping pending requests (7.00 + 6.00 > 10.00 stock) prevent overselling at approval time
+        req1 = self.client.post(
             "/api/v1/marketplace/orders/",
-            {"listing": listing_id, "quantity": "4.00"},
+            {"listing": listing_id, "quantity": "7.00"},
             format="json",
         )
-        self.assertEqual(second.status_code, 201)
-        second_id = second.data["id"]
+        self.assertEqual(req1.status_code, 201)
+        req1_id = req1.data["id"]
 
+        self.client.force_authenticate(user=self.other)
+        req2 = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {"listing": listing_id, "quantity": "6.00"},
+            format="json",
+        )
+        self.assertEqual(req2.status_code, 201)
+        req2_id = req2.data["id"]
+
+        # Seller approves req1 -> stock atomically drops to 3.00
         self.client.force_authenticate(user=self.seller)
+        accepted = self.client.patch(
+            f"/api/v1/marketplace/orders/{req1_id}/",
+            {"status": ProduceOrder.Status.ACCEPTED},
+            format="json",
+        )
+        self.assertEqual(accepted.status_code, 200)
+        self.assertTrue(accepted.data["inventory_deducted"])
+        self.assertIsNotNone(accepted.data["approved_at"])
+        listing.refresh_from_db()
+        self.assertEqual(listing.quantity_available, Decimal("3.00"))
+
+        # Duplicate approval blocked
+        dup = self.client.patch(
+            f"/api/v1/marketplace/orders/{req1_id}/",
+            {"status": ProduceOrder.Status.ACCEPTED},
+            format="json",
+        )
+        self.assertEqual(dup.status_code, 400)
+
+        # Approving req2 (6.00 > 3.00) blocked to prevent overselling
+        oversell = self.client.patch(
+            f"/api/v1/marketplace/orders/{req2_id}/",
+            {"status": ProduceOrder.Status.ACCEPTED},
+            format="json",
+        )
+        self.assertEqual(oversell.status_code, 400)
+        listing.refresh_from_db()
+        self.assertEqual(listing.quantity_available, Decimal("3.00"))
+
+        # Rejection requires a non-empty reason
+        bad_reject = self.client.patch(
+            f"/api/v1/marketplace/orders/{req2_id}/",
+            {"status": ProduceOrder.Status.REJECTED, "rejection_reason": "   "},
+            format="json",
+        )
+        self.assertEqual(bad_reject.status_code, 400)
+        self.assertIn("rejection_reason", bad_reject.data)
+
+        rejected = self.client.patch(
+            f"/api/v1/marketplace/orders/{req2_id}/",
+            {"status": ProduceOrder.Status.REJECTED, "rejection_reason": "Insufficient stock remaining"},
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, 200)
+        self.assertEqual(rejected.data["rejection_reason"], "Insufficient stock remaining")
+        self.assertIsNotNone(rejected.data["rejected_at"])
+
+        # Other buyer received rejection notification with reason
+        self.client.force_authenticate(user=self.other)
+        other_notifs = self.client.get("/api/v1/marketplace/notifications/")
+        self.assertEqual(other_notifs.data["unread_count"], 1)
+        self.assertIn("Insufficient stock remaining", other_notifs.data["results"][0]["message"])
+
+        # Seller advances req1 through Processing -> Ready -> Shipped -> Delivered
+        self.client.force_authenticate(user=self.seller)
+        for next_status in (
+            ProduceOrder.Status.PROCESSING,
+            ProduceOrder.Status.READY,
+            ProduceOrder.Status.SHIPPED,
+            ProduceOrder.Status.DELIVERED,
+        ):
+            step = self.client.patch(
+                f"/api/v1/marketplace/orders/{req1_id}/",
+                {"status": next_status},
+                format="json",
+            )
+            self.assertEqual(step.status_code, 200, next_status)
+        self.assertIsNotNone(step.data["processing_at"])
+        self.assertIsNotNone(step.data["ready_at"])
+        self.assertIsNotNone(step.data["shipped_at"])
+        self.assertIsNotNone(step.data["delivered_at"])
+        self.assertEqual(len(step.data["status_history"]), 6)
+
+        # Delivered order cannot transition further
         self.assertEqual(
             self.client.patch(
-                f"/api/v1/marketplace/orders/{second_id}/",
-                {"status": ProduceOrder.Status.CONFIRMED},
+                f"/api/v1/marketplace/orders/{req1_id}/",
+                {"status": ProduceOrder.Status.CANCELLED},
                 format="json",
             ).status_code,
-            200,
+            400,
         )
-        self.assertEqual(
-            self.client.patch(
-                f"/api/v1/marketplace/orders/{second_id}/",
-                {"status": ProduceOrder.Status.COMPLETED},
-                format="json",
-            ).status_code,
-            200,
-        )
+
+        # Buyer received all 5 status notifications (Accepted, Processing, Ready, Shipped, Delivered)
+        self.client.force_authenticate(user=self.buyer)
+        buyer_notifs = self.client.get("/api/v1/marketplace/notifications/")
+        self.assertEqual(buyer_notifs.data["unread_count"], 5)
+        first_notif_id = buyer_notifs.data["results"][0]["id"]
+        mark_one = self.client.post(f"/api/v1/marketplace/notifications/{first_notif_id}/read/")
+        self.assertEqual(mark_one.status_code, 200)
+        self.assertEqual(mark_one.data["unread_count"], 4)
+        mark_all = self.client.post("/api/v1/marketplace/notifications/read-all/")
+        self.assertEqual(mark_all.status_code, 200)
+        self.assertEqual(mark_all.data["unread_count"], 0)
 
     def test_saved_enquiries_postal_filters_and_admin_moderation(self):
         self.client.force_authenticate(user=self.seller)

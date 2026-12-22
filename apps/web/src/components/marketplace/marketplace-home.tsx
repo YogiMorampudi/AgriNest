@@ -339,7 +339,9 @@ export default function MarketplaceHome() {
           }),
         },
       );
-      setOrderSuccess(`Order placed (${currency.format(Number(created.total_price))}) · Status: ${created.status_label}. Track it in Dashboard → Marketplace.`);
+      setOrderSuccess(
+        `Order request sent (${currency.format(Number(created.total_price))}) · Status: ${created.status_label}. Awaiting seller approval — track updates in Dashboard → Marketplace.`,
+      );
       void fetchListings();
     } catch (reason) {
       setOrderError(reason instanceof Error ? reason.message : "Could not place order.");
@@ -381,7 +383,7 @@ export default function MarketplaceHome() {
         });
       }
       setCart([]);
-      setCartMsg("All cart orders placed! Track them in Dashboard → Marketplace.");
+      setCartMsg("Order requests sent (Pending seller approval). Track approvals and updates in Dashboard → Marketplace.");
       void fetchListings();
     } catch (reason) {
       setCartMsg(reason instanceof Error ? reason.message : "Could not complete checkout.");
@@ -931,7 +933,7 @@ export default function MarketplaceHome() {
                   </span>
                   <button type="submit" className="market-search-btn" disabled={orderBusy}>
                     {orderBusy ? <LoaderCircle className="farms-spinner" size={14} /> : <ShoppingBag size={14} />}
-                    Place order
+                    Request order
                   </button>
                 </div>
                 {orderError && <p className="farms-error" role="alert">{orderError}</p>}
@@ -1005,7 +1007,7 @@ export default function MarketplaceHome() {
                         Total: {currency.format(cart.reduce((s, c) => s + c.quantity * Number(c.listing.price_per_unit), 0))}
                       </strong>
                       <button type="submit" className="market-search-btn" disabled={cartBusy}>
-                        {cartBusy ? "Placing orders…" : "Checkout all"}
+                        {cartBusy ? "Sending requests…" : "Send order requests"}
                       </button>
                     </div>
                     {cartMsg && <p style={{ fontSize: 12, margin: 0 }}>{cartMsg}</p>}

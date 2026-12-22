@@ -6,6 +6,7 @@ from .views import (
     AdminReportActionView,
     AdminUserToggleView,
     ListingEnquiryViewSet,
+    MarketplaceNotificationViewSet,
     ProduceListingViewSet,
     ProduceOrderViewSet,
 )
@@ -14,6 +15,7 @@ router = DefaultRouter()
 router.register("listings", ProduceListingViewSet, basename="marketplace-listing")
 router.register("orders", ProduceOrderViewSet, basename="marketplace-order")
 router.register("enquiries", ListingEnquiryViewSet, basename="marketplace-enquiry")
+router.register("notifications", MarketplaceNotificationViewSet, basename="marketplace-notification")
 
 urlpatterns = [
     path("admin/overview/", AdminMarketplaceOverviewView.as_view(), name="marketplace-admin-overview"),

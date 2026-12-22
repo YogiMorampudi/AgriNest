@@ -3,7 +3,15 @@ from rest_framework import serializers
 from apps.core.uploads import validate_image_upload
 from apps.crops.models import Crop
 from apps.farms.models import Farm
-from .models import ListingEnquiry, ListingReport, ProduceListing, ProduceOrder, SavedListing
+from .models import (
+    ListingEnquiry,
+    ListingReport,
+    MarketplaceNotification,
+    OrderStatusHistory,
+    ProduceListing,
+    ProduceOrder,
+    SavedListing,
+)
 
 
 def _user_display_name(user) -> str:
@@ -125,14 +133,49 @@ class ProduceListingSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class OrderStatusHistorySerializer(serializers.ModelSerializer):
+    to_status_label = serializers.SerializerMethodField()
+    changed_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OrderStatusHistory
+        fields = (
+            "id",
+            "from_status",
+            "to_status",
+            "to_status_label",
+            "changed_by_name",
+            "note",
+            "created_at",
+        )
+        read_only_fields = fields
+
+    def get_to_status_label(self, obj):
+        return dict(ProduceOrder.Status.choices).get(obj.to_status, obj.to_status.title())
+
+    def get_changed_by_name(self, obj):
+        return _user_display_name(obj.changed_by) if obj.changed_by else "System"
+
+
 class ProduceOrderSerializer(serializers.ModelSerializer):
     listing_title = serializers.CharField(source="listing.title", read_only=True)
     listing_unit = serializers.CharField(source="listing.unit", read_only=True)
     listing_location = serializers.CharField(source="listing.location_name", read_only=True)
+    listing_available_quantity = serializers.DecimalField(
+        source="listing.quantity_available",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
     buyer_name = serializers.SerializerMethodField()
+    buyer_email = serializers.EmailField(source="buyer.email", read_only=True)
     seller_name = serializers.SerializerMethodField()
+    seller_email = serializers.EmailField(source="seller.email", read_only=True)
+    seller_phone = serializers.SerializerMethodField()
     status_label = serializers.CharField(source="get_status_display", read_only=True)
     user_role = serializers.SerializerMethodField()
+    allowed_next_statuses = serializers.SerializerMethodField()
+    status_history = OrderStatusHistorySerializer(many=True, read_only=True)
 
     class Meta:
         model = ProduceOrder
@@ -142,19 +185,35 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "listing_title",
             "listing_unit",
             "listing_location",
+            "listing_available_quantity",
             "buyer",
             "buyer_name",
+            "buyer_email",
             "seller",
             "seller_name",
+            "seller_email",
+            "seller_phone",
             "user_role",
             "quantity",
             "unit_price",
             "total_price",
             "status",
             "status_label",
+            "inventory_deducted",
+            "rejection_reason",
+            "status_note",
             "delivery_location",
             "contact_phone",
             "notes",
+            "allowed_next_statuses",
+            "status_history",
+            "approved_at",
+            "rejected_at",
+            "processing_at",
+            "ready_at",
+            "shipped_at",
+            "delivered_at",
+            "cancelled_at",
             "created_at",
             "updated_at",
         )
@@ -163,14 +222,31 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "listing_title",
             "listing_unit",
             "listing_location",
+            "listing_available_quantity",
             "buyer",
             "buyer_name",
+            "buyer_email",
             "seller",
             "seller_name",
+            "seller_email",
+            "seller_phone",
             "user_role",
             "unit_price",
             "total_price",
+            "status",
             "status_label",
+            "inventory_deducted",
+            "rejection_reason",
+            "status_note",
+            "allowed_next_statuses",
+            "status_history",
+            "approved_at",
+            "rejected_at",
+            "processing_at",
+            "ready_at",
+            "shipped_at",
+            "delivered_at",
+            "cancelled_at",
             "created_at",
             "updated_at",
         )
@@ -181,15 +257,58 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
     def get_seller_name(self, obj):
         return _user_display_name(obj.seller)
 
+    def get_seller_phone(self, obj):
+        profile = getattr(obj.seller, "account_profile", None)
+        return profile.mobile_number if profile else ""
+
     def get_user_role(self, obj):
         request = self.context.get("request")
         if not request or not request.user.is_authenticated:
             return ""
         return "seller" if obj.seller_id == request.user.pk else "buyer"
 
+    def get_allowed_next_statuses(self, obj):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return []
+        is_seller = obj.seller_id == request.user.pk or request.user.is_superuser
+        is_buyer = obj.buyer_id == request.user.pk
+        allowed = ProduceOrder.ALLOWED_TRANSITIONS.get(obj.status, set())
+        if is_seller:
+            if obj.status == ProduceOrder.Status.PENDING:
+                return [ProduceOrder.Status.ACCEPTED, ProduceOrder.Status.REJECTED]
+            order_seq = [
+                ProduceOrder.Status.PROCESSING,
+                ProduceOrder.Status.READY,
+                ProduceOrder.Status.SHIPPED,
+                ProduceOrder.Status.DELIVERED,
+                ProduceOrder.Status.CANCELLED,
+            ]
+            return [s for s in order_seq if s in allowed]
+        if is_buyer and obj.status == ProduceOrder.Status.PENDING:
+            return [ProduceOrder.Status.CANCELLED]
+        return []
+
 
 class OrderStatusUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=ProduceOrder.Status.choices)
+    rejection_reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    note = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+
+
+class MarketplaceNotificationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = MarketplaceNotification
+        fields = (
+            "id",
+            "order",
+            "notification_type",
+            "title",
+            "message",
+            "is_read",
+            "created_at",
+        )
+        read_only_fields = fields
 
 
 class ListingEnquirySerializer(serializers.ModelSerializer):
