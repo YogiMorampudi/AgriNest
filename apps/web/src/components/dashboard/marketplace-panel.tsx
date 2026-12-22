@@ -9,6 +9,7 @@ import {
   Package,
   Pencil,
   Plus,
+  RefreshCw,
   ShoppingBag,
   Store,
   Trash2,
@@ -39,15 +40,24 @@ interface OrderRecord {
 }
 
 const categories: { value: ProduceCategory; label: string }[] = [
-  { value: "crop", label: "Crops" },
-  { value: "fruit", label: "Fruits" },
   { value: "vegetable", label: "Vegetables" },
+  { value: "fruit", label: "Fruits" },
   { value: "flower", label: "Flowers" },
   { value: "grain", label: "Grains" },
+  { value: "pulse", label: "Pulses" },
+  { value: "seed", label: "Seeds" },
+  { value: "plant", label: "Plants" },
+  { value: "crop", label: "Crops" },
   { value: "spice", label: "Spices" },
   { value: "herb", label: "Herbs" },
   { value: "other", label: "Other" },
 ];
+
+interface FarmOption {
+  id: string;
+  name: string;
+  location: string;
+}
 
 const currency = new Intl.NumberFormat("en-IN", {
   style: "currency",
@@ -58,6 +68,7 @@ const currency = new Intl.NumberFormat("en-IN", {
 export default function MarketplacePanel() {
   const [tab, setTab] = useState<"listings" | "incoming" | "my_orders">("listings");
   const [listings, setListings] = useState<ListingRecord[]>([]);
+  const [farms, setFarms] = useState<FarmOption[]>([]);
   const [incomingOrders, setIncomingOrders] = useState<OrderRecord[]>([]);
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,6 +79,7 @@ export default function MarketplacePanel() {
   const [editing, setEditing] = useState<ListingRecord | null>(null);
   const [latVal, setLatVal] = useState("");
   const [lngVal, setLngVal] = useState("");
+  const [locationInput, setLocationInput] = useState("");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -94,12 +106,14 @@ export default function MarketplacePanel() {
       authRequest<ApiPage<ListingRecord>>("/api/v1/marketplace/listings/mine/"),
       authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=seller"),
       authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=buyer"),
+      authRequest<ApiPage<FarmOption>>("/api/v1/farms/"),
     ])
-      .then(([mine, incoming, buyer]) => {
+      .then(([mine, incoming, buyer, farmPage]) => {
         if (!active) return;
         setListings(mine.results);
         setIncomingOrders(incoming.results);
         setMyOrders(buyer.results);
+        setFarms(farmPage.results);
         setError("");
       })
       .catch((reason: unknown) => {
@@ -117,6 +131,7 @@ export default function MarketplacePanel() {
     setEditing(null);
     setLatVal("");
     setLngVal("");
+    setLocationInput("");
     setError("");
     setNotice("");
     setModalOpen(true);
@@ -126,6 +141,7 @@ export default function MarketplacePanel() {
     setEditing(item);
     setLatVal(item.latitude !== null ? String(item.latitude) : "");
     setLngVal(item.longitude !== null ? String(item.longitude) : "");
+    setLocationInput(item.location_name);
     setError("");
     setNotice("");
     setModalOpen(true);
@@ -156,9 +172,12 @@ export default function MarketplacePanel() {
     payload.set("min_order_quantity", String(raw.get("min_order_quantity") ?? "1"));
     payload.set("is_organic", raw.get("is_organic") === "on" ? "true" : "false");
     payload.set("availability_status", String(raw.get("availability_status") ?? "available"));
-    payload.set("location_name", String(raw.get("location_name") ?? "").trim());
+    payload.set("location_name", locationInput.trim() || String(raw.get("location_name") ?? "").trim());
     payload.set("district", String(raw.get("district") ?? "").trim());
     payload.set("state", String(raw.get("state") ?? "").trim());
+    payload.set("postal_code", String(raw.get("postal_code") ?? "").trim());
+    const farmId = String(raw.get("farm") ?? "");
+    if (farmId) payload.set("farm", farmId);
     if (latVal.trim() && lngVal.trim()) {
       payload.set("latitude", latVal.trim());
       payload.set("longitude", lngVal.trim());
@@ -222,6 +241,9 @@ export default function MarketplacePanel() {
           <p>Publish produce listings with location and manage incoming &amp; placed orders.</p>
         </div>
         <div className="farms-heading-actions">
+          <GlassButton variant="quiet" onClick={() => void loadAll()} disabled={loading}>
+            <RefreshCw size={14} /> Refresh
+          </GlassButton>
           <GlassButton onClick={openCreate}><Plus size={15} /> Add listing</GlassButton>
         </div>
       </header>
@@ -397,28 +419,48 @@ export default function MarketplacePanel() {
         <div className="farm-form-row">
           <label className="modal-field">
             <span>Village / City</span>
-            <input name="location_name" defaultValue={editing?.location_name ?? ""} required maxLength={180} placeholder="e.g. Kothagudem" />
+            <input name="location_name" value={locationInput} onChange={(e) => setLocationInput(e.target.value)} required maxLength={180} placeholder="e.g. Kothagudem" />
           </label>
+          <label className="modal-field">
+            <span>PIN / Postal code <small>Optional</small></span>
+            <input name="postal_code" defaultValue={editing?.postal_code ?? ""} maxLength={16} placeholder="e.g. 507101" />
+          </label>
+        </div>
+        {farms.length > 0 && (
+          <label className="modal-field">
+            <span>Link to farm <small>Optional — auto-fills location</small></span>
+            <select
+              name="farm"
+              defaultValue=""
+              onChange={(e) => {
+                const chosen = farms.find((f) => f.id === e.target.value);
+                if (chosen && !locationInput.trim()) setLocationInput(chosen.location);
+              }}
+            >
+              <option value="">No farm link</option>
+              {farms.map((f) => <option key={f.id} value={f.id}>{f.name} ({f.location})</option>)}
+            </select>
+          </label>
+        )}
+        <div className="farm-form-row">
           <label className="modal-field">
             <span>District <small>Optional</small></span>
             <input name="district" defaultValue={editing?.district ?? ""} maxLength={100} />
           </label>
-        </div>
-        <div className="farm-form-row">
           <label className="modal-field">
             <span>State <small>Optional</small></span>
             <input name="state" defaultValue={editing?.state ?? ""} maxLength={100} />
           </label>
-          <label className="modal-field">
-            <span>Availability</span>
-            <select name="availability_status" defaultValue={editing?.availability_status ?? "available"}>
-              <option value="available">Available</option>
-              <option value="low_stock">Low Stock</option>
-              <option value="sold_out">Sold Out</option>
-              <option value="paused">Paused</option>
-            </select>
-          </label>
         </div>
+        <label className="modal-field">
+          <span>Availability</span>
+          <select name="availability_status" defaultValue={editing?.availability_status ?? "available"}>
+            <option value="available">Available</option>
+            <option value="low_stock">Low Stock</option>
+            <option value="sold_out">Sold Out</option>
+            <option value="paused">Paused</option>
+          </select>
+        </label>
         <div className="farm-form-row">
           <label className="modal-field">
             <span>Latitude <small>For map &amp; distance</small></span>

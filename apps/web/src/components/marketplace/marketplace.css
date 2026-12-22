@@ -523,6 +523,11 @@ html.theme-dark .market-map-canvas {
   z-index: 4;
 }
 
+.map-pin-fruit { background: linear-gradient(135deg, #c26a26, #964912); }
+.map-pin-flower { background: linear-gradient(135deg, #b84b7a, #8a2c56); }
+.map-pin-grain, .map-pin-pulse { background: linear-gradient(135deg, #9a7d2e, #725a1a); }
+.map-pin-seed, .map-pin-plant { background: linear-gradient(135deg, #2d8a68, #196348); }
+
 .map-user-pin {
   position: absolute;
   transform: translate(-50%, -50%);

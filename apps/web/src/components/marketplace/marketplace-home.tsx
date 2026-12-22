@@ -131,6 +131,7 @@ export default function MarketplaceHome() {
   const [error, setError] = useState("");
   const [category, setCategory] = useState<ProduceCategory | "all">("all");
   const [organicOnly, setOrganicOnly] = useState(false);
+  const [savedOnly, setSavedOnly] = useState(false);
   const [searchText, setSearchText] = useState("");
   const [locationText, setLocationText] = useState("");
   const [radiusKm, setRadiusKm] = useState("50");
@@ -204,9 +205,10 @@ export default function MarketplaceHome() {
       params.set("ordering", ordering);
     }
     const qs = params.toString();
+    const basePath = savedOnly && user ? "/api/v1/marketplace/listings/saved/" : "/api/v1/marketplace/listings/";
     try {
       const data = await authRequest<ApiPage<ListingRecord>>(
-        qs ? `/api/v1/marketplace/listings/?${qs}` : "/api/v1/marketplace/listings/",
+        qs ? `${basePath}?${qs}` : basePath,
       );
       setListings(data.results);
       setTotal(data.count);
@@ -215,7 +217,7 @@ export default function MarketplaceHome() {
     } finally {
       setLoading(false);
     }
-  }, [availabilityFilter, category, coords, locationText, maxPrice, minPrice, ordering, organicOnly, radiusKm, searchText]);
+  }, [availabilityFilter, category, coords, locationText, maxPrice, minPrice, ordering, organicOnly, radiusKm, savedOnly, searchText, user]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -517,6 +519,15 @@ export default function MarketplaceHome() {
             >
               <Leaf size={13} /> Organic only
             </button>
+            {user && (
+              <button
+                type="button"
+                className={`market-chip ${savedOnly ? "is-active" : ""}`}
+                onClick={() => setSavedOnly((v) => !v)}
+              >
+                <Heart size={13} /> Saved
+              </button>
+            )}
           </div>
           <div className="market-view-tools">
             <input
@@ -690,9 +701,10 @@ export default function MarketplaceHome() {
                 <button
                   type="button"
                   key={item.id}
-                  className={`map-pin ${mapSelected?.id === item.id ? "is-selected" : ""}`}
+                  className={`map-pin map-pin-${item.category} ${mapSelected?.id === item.id ? "is-selected" : ""}`}
                   style={pinPos(item.latitude as number, item.longitude as number)}
                   onClick={() => setMapSelectedId(item.id)}
+                  title={`${item.title} (${item.category_label})`}
                 >
                   <MapPin size={12} /> ₹{Number(item.price_per_unit).toFixed(0)}/{item.unit}
                 </button>

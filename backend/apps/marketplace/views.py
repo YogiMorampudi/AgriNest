@@ -102,12 +102,14 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
                 )
             location = (self.request.query_params.get("location") or "").strip()
             if location:
-                qs = qs.filter(
-                    Q(location_name__icontains=location)
-                    | Q(district__icontains=location)
-                    | Q(state__icontains=location)
-                    | Q(postal_code__icontains=location)
-                )
+                tokens = [t.strip() for t in location.replace(",", " ").split() if t.strip()]
+                for token in tokens[:6]:
+                    qs = qs.filter(
+                        Q(location_name__icontains=token)
+                        | Q(district__icontains=token)
+                        | Q(state__icontains=token)
+                        | Q(postal_code__icontains=token)
+                    )
             min_price = _parse_float(self.request.query_params.get("min_price"))
             max_price = _parse_float(self.request.query_params.get("max_price"))
             if min_price is not None and min_price >= 0:
