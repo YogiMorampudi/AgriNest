@@ -98,8 +98,16 @@ const currency = new Intl.NumberFormat("en-IN", {
   maximumFractionDigits: 2,
 });
 
-export default function MarketplacePanel() {
-  const [tab, setTab] = useState<"listings" | "incoming" | "my_orders">("listings");
+export default function MarketplacePanel({
+  initialTab = "listings",
+  ordersOnly = false,
+}: {
+  initialTab?: "listings" | "incoming" | "my_orders";
+  ordersOnly?: boolean;
+}) {
+  const [tab, setTab] = useState<"listings" | "incoming" | "my_orders">(
+    ordersOnly ? "my_orders" : initialTab,
+  );
   const [listings, setListings] = useState<ListingRecord[]>([]);
   const [farms, setFarms] = useState<FarmOption[]>([]);
   const [incomingOrders, setIncomingOrders] = useState<OrderRecord[]>([]);
@@ -121,21 +129,26 @@ export default function MarketplacePanel() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [mine, incoming, buyer] = await Promise.all([
-        authRequest<ApiPage<ListingRecord>>("/api/v1/marketplace/listings/mine/"),
-        authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=seller"),
-        authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=buyer"),
-      ]);
-      setListings(mine.results);
-      setIncomingOrders(incoming.results);
-      setMyOrders(buyer.results);
+      if (ordersOnly) {
+        const buyer = await authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=buyer");
+        setMyOrders(buyer.results);
+      } else {
+        const [mine, incoming, buyer] = await Promise.all([
+          authRequest<ApiPage<ListingRecord>>("/api/v1/marketplace/listings/mine/"),
+          authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=seller"),
+          authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=buyer"),
+        ]);
+        setListings(mine.results);
+        setIncomingOrders(incoming.results);
+        setMyOrders(buyer.results);
+      }
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load marketplace data.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [ordersOnly]);
 
   useEffect(() => {
     let active = true;
@@ -322,29 +335,35 @@ export default function MarketplacePanel() {
     <section className="farms-panel" aria-labelledby="marketplace-panel-heading">
       <header className="farms-heading">
         <div>
-          <span className="section-eyebrow">BUY &amp; SELL DIRECT</span>
-          <h1 id="marketplace-panel-heading">Marketplace</h1>
-          <p>Publish produce listings with location and manage incoming &amp; placed orders.</p>
+          <span className="section-eyebrow">{ordersOnly ? "ORDER TRACKING" : "BUY & SELL DIRECT"}</span>
+          <h1 id="marketplace-panel-heading">{ordersOnly ? "My orders" : "Marketplace"}</h1>
+          <p>
+            {ordersOnly
+              ? "Track your order requests, seller approvals, rejection reasons, delivery status, and full history."
+              : "Publish produce listings with location and manage incoming & placed orders."}
+          </p>
         </div>
         <div className="farms-heading-actions">
           <GlassButton variant="quiet" onClick={() => void loadAll()} disabled={loading}>
             <RefreshCw size={14} /> Refresh
           </GlassButton>
-          <GlassButton onClick={openCreate}><Plus size={15} /> Add listing</GlassButton>
+          {!ordersOnly && <GlassButton onClick={openCreate}><Plus size={15} /> Add listing</GlassButton>}
         </div>
       </header>
 
-      <div className="market-tabs" role="tablist">
-        <button type="button" className={`market-tab ${tab === "listings" ? "is-active" : ""}`} onClick={() => setTab("listings")}>
-          My listings ({listings.length})
-        </button>
-        <button type="button" className={`market-tab ${tab === "incoming" ? "is-active" : ""}`} onClick={() => setTab("incoming")}>
-          Incoming orders ({incomingOrders.length})
-        </button>
-        <button type="button" className={`market-tab ${tab === "my_orders" ? "is-active" : ""}`} onClick={() => setTab("my_orders")}>
-          My orders ({myOrders.length})
-        </button>
-      </div>
+      {!ordersOnly && (
+        <div className="market-tabs" role="tablist">
+          <button type="button" className={`market-tab ${tab === "listings" ? "is-active" : ""}`} onClick={() => setTab("listings")}>
+            My listings ({listings.length})
+          </button>
+          <button type="button" className={`market-tab ${tab === "incoming" ? "is-active" : ""}`} onClick={() => setTab("incoming")}>
+            Incoming orders ({incomingOrders.length})
+          </button>
+          <button type="button" className={`market-tab ${tab === "my_orders" ? "is-active" : ""}`} onClick={() => setTab("my_orders")}>
+            My orders ({myOrders.length})
+          </button>
+        </div>
+      )}
 
       {notice && <p className="farms-notice" role="status">{notice}</p>}
       {error && !modalOpen && <p className="farms-error" role="alert"><AlertCircle size={15} />{error}</p>}

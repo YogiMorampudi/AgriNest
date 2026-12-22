@@ -39,6 +39,7 @@ export default function AuthenticatedHome() {
           <Brand />
           <nav className="desktop-nav" aria-label="Main navigation">
             <a href="#marketplace">Marketplace</a>
+            <Link href="/orders">My orders</Link>
             <a href="#how-it-works">How it works</a>
             <Link href={dashboardHref}>Dashboard</Link>
           </nav>
@@ -56,6 +57,9 @@ export default function AuthenticatedHome() {
               <LogOut size={15} /> Sign out
             </button>
           </div>
+          <Link className="dashboard-mobile-link" href="/orders">
+            My orders <ArrowRight size={14} />
+          </Link>
           <Link className="dashboard-mobile-link" href={dashboardHref}>
             Dashboard <ArrowRight size={14} />
           </Link>

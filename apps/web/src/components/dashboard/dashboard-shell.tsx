@@ -175,6 +175,7 @@ const modules: Record<Exclude<DashboardSection, "dashboard">, { title: string; d
   workers: { title: "Workers", description: "Coordinate farm teams, attendance, and wage records.", icon: Activity },
   harvest: { title: "Harvest", description: "Record crop yields, quality grades, and storage.", icon: Wheat },
   marketplace: { title: "Marketplace", description: "List produce for nearby buyers and manage orders.", icon: CircleDollarSign },
+  orders: { title: "My orders", description: "Track order requests, seller approvals, rejections, and delivery status.", icon: ClipboardList },
   admin: { title: "Admin panel", description: "Manage users, listings, orders, and reports.", icon: Activity },
   sales: { title: "Sales", description: "Organize customers, sales, and payment status.", icon: CircleDollarSign },
   expenses: { title: "Expenses", description: "Understand where your farm costs are going.", icon: Wallet },
@@ -195,6 +196,7 @@ const navItems: { id: DashboardSection; label: string }[] = [
   { id: "workers", label: "Workers" },
   { id: "harvest", label: "Harvest" },
   { id: "marketplace", label: "Marketplace" },
+  { id: "orders", label: "My orders" },
   { id: "admin", label: "Admin panel" },
   { id: "sales", label: "Sales" },
   { id: "expenses", label: "Expenses" },
@@ -427,7 +429,7 @@ export default function DashboardShell() {
             </div>
           )}
 
-          {activeSection === "dashboard" || activeSection === "farms" || activeSection === "crops" || activeSection === "activities" || activeSection === "inventory" || activeSection === "marketplace" ? (
+          {activeSection === "dashboard" || activeSection === "farms" || activeSection === "crops" || activeSection === "activities" || activeSection === "inventory" || activeSection === "marketplace" || activeSection === "orders" ? (
             <div className="preview-banner farms-live-banner">
               <span className="preview-dot" />
               <span>
@@ -480,7 +482,9 @@ export default function DashboardShell() {
               onDataChanged={() => void refreshSummary()}
             />
           ) : activeSection === "marketplace" ? (
-            <MarketplacePanel />
+            <MarketplacePanel key="marketplace" />
+          ) : activeSection === "orders" ? (
+            <MarketplacePanel key="orders" initialTab="my_orders" ordersOnly />
           ) : activeSection === "admin" && user?.role === "super_admin" ? (
             <AdminPanel />
           ) : (
