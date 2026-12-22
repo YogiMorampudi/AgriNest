@@ -317,3 +317,57 @@ class MarketplaceFlowTests(APITestCase):
         self.assertEqual(moderated.status_code, 200)
         self.assertEqual(moderated.data["status"], "actioned")
         self.assertEqual(ProduceListing.objects.get(pk=listing_id).availability_status, ProduceListing.AvailabilityStatus.PAUSED)
+
+    def test_two_account_vijayawada_seller_and_buyer_location_discovery(self):
+        # Seller account publishes produce in Vijayawada
+        self.client.force_authenticate(user=self.seller)
+        created = self._create_listing(
+            title="Vijayawada Banganapalli Mangoes",
+            category=ProduceListing.Category.FRUIT,
+            price_per_unit="65.00",
+            unit="kg",
+            quantity_available="120.00",
+            location_name="Vijayawada",
+            district="NTR",
+            state="Andhra Pradesh",
+            country="India",
+            postal_code="520001",
+            latitude=16.5062,
+            longitude=80.6480,
+        )
+        self.assertEqual(created.status_code, 201)
+        listing_id = created.data["id"]
+
+        # Buyer account searches Vijayawada (both place name and geocoded coordinates + radius)
+        self.client.force_authenticate(user=self.buyer)
+        for query in (
+            "location=Vijayawada",
+            "location=Vijayawada&lat=16.5062&lng=80.6480&radius_km=25",
+            "location=Andhra%20Pradesh&lat=15.9129&lng=79.7400&radius_km=25",
+            "location=India&lat=20.5937&lng=78.9629&radius_km=25",
+            "location=520001",
+        ):
+            res = self.client.get(f"/api/v1/marketplace/listings/?{query}")
+            self.assertEqual(res.status_code, 200, query)
+            self.assertEqual(res.data["count"], 1, query)
+            item = res.data["results"][0]
+            self.assertEqual(item["id"], listing_id)
+            self.assertEqual(item["title"], "Vijayawada Banganapalli Mangoes")
+            self.assertEqual(item["seller_name"], "Ramesh Grower")
+            self.assertEqual(item["location_name"], "Vijayawada")
+            self.assertEqual(item["country"], "India")
+            self.assertEqual(item["quantity_available"], "120.00")
+            self.assertEqual(item["price_per_unit"], "65.00")
+            self.assertEqual(item["unit"], "kg")
+            self.assertEqual(item["availability_status"], "available")
+            if "lat=" in query:
+                self.assertIsNotNone(item["distance_km"])
+
+        # Buyer searches Jaipur -> no matching listings
+        for empty_query in (
+            "location=Jaipur",
+            "location=Jaipur&lat=26.9124&lng=75.7873&radius_km=25",
+        ):
+            empty_res = self.client.get(f"/api/v1/marketplace/listings/?{empty_query}")
+            self.assertEqual(empty_res.status_code, 200)
+            self.assertEqual(empty_res.data["count"], 0)

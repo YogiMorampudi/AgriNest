@@ -55,7 +55,7 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
     parser_classes = (JSONParser, MultiPartParser, FormParser)
     http_method_names = ["get", "post", "patch", "put", "delete", "head", "options"]
     filterset_fields = ("category", "availability_status", "is_organic")
-    search_fields = ("title", "variety", "description", "location_name", "district", "state", "postal_code")
+    search_fields = ("title", "variety", "description", "location_name", "district", "state", "country", "postal_code")
     ordering_fields = ("price_per_unit", "created_at", "quantity_available")
     ordering = ("-created_at",)
 
@@ -101,13 +101,17 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
                     )
                 )
             location = (self.request.query_params.get("location") or "").strip()
-            if location:
+            lat = _parse_float(self.request.query_params.get("lat"))
+            lng = _parse_float(self.request.query_params.get("lng"))
+            has_coords = lat is not None and lng is not None and -90 <= lat <= 90 and -180 <= lng <= 180
+            if location and not has_coords:
                 tokens = [t.strip() for t in location.replace(",", " ").split() if t.strip()]
                 for token in tokens[:6]:
                     qs = qs.filter(
                         Q(location_name__icontains=token)
                         | Q(district__icontains=token)
                         | Q(state__icontains=token)
+                        | Q(country__icontains=token)
                         | Q(postal_code__icontains=token)
                     )
             min_price = _parse_float(self.request.query_params.get("min_price"))
@@ -144,17 +148,38 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
         ordering = request.query_params.get("ordering", "")
 
         if lat is not None and lng is not None and -90 <= lat <= 90 and -180 <= lng <= 180:
+            location = (request.query_params.get("location") or "").strip()
+            tokens = [t.strip().lower() for t in location.replace(",", " ").split() if t.strip()][:6]
+
+            def _matches_location(item):
+                if not tokens:
+                    return False
+                haystack = " ".join(
+                    part.lower()
+                    for part in (
+                        item.location_name or "",
+                        item.district or "",
+                        item.state or "",
+                        item.country or "",
+                        item.postal_code or "",
+                    )
+                    if part
+                )
+                return all(token in haystack for token in tokens)
+
             items = list(queryset)
             filtered = []
             for item in items:
+                text_match = _matches_location(item)
                 if item.latitude is not None and item.longitude is not None:
                     dist = _haversine_km(lat, lng, item.latitude, item.longitude)
                     item._distance_km = dist
-                    if radius_km is not None and radius_km > 0 and dist > radius_km:
+                    within_radius = radius_km is None or radius_km <= 0 or dist <= radius_km
+                    if not within_radius and not text_match:
                         continue
                 else:
                     item._distance_km = None
-                    if radius_km is not None and radius_km > 0:
+                    if not text_match and radius_km is not None and radius_km > 0:
                         continue
                 filtered.append(item)
             if ordering == "distance" or not ordering:
@@ -190,7 +215,11 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
             status_val = ProduceListing.AvailabilityStatus.SOLD_OUT
         elif status_val == ProduceListing.AvailabilityStatus.AVAILABLE and qty <= min_qty:
             status_val = ProduceListing.AvailabilityStatus.LOW_STOCK
-        serializer.save(seller=self.request.user, availability_status=status_val)
+        country_val = (serializer.validated_data.get("country") or "").strip()
+        if not country_val:
+            profile = getattr(self.request.user, "account_profile", None)
+            country_val = (getattr(profile, "country", "") or "").strip()
+        serializer.save(seller=self.request.user, availability_status=status_val, country=country_val)
 
     @action(detail=False, methods=["get"], url_path="mine")
     def mine(self, request):

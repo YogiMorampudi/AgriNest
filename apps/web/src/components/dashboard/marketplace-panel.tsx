@@ -175,6 +175,7 @@ export default function MarketplacePanel() {
     payload.set("location_name", locationInput.trim() || String(raw.get("location_name") ?? "").trim());
     payload.set("district", String(raw.get("district") ?? "").trim());
     payload.set("state", String(raw.get("state") ?? "").trim());
+    payload.set("country", String(raw.get("country") ?? "").trim());
     payload.set("postal_code", String(raw.get("postal_code") ?? "").trim());
     const farmId = String(raw.get("farm") ?? "");
     if (farmId) payload.set("farm", farmId);
@@ -450,6 +451,10 @@ export default function MarketplacePanel() {
           <label className="modal-field">
             <span>State <small>Optional</small></span>
             <input name="state" defaultValue={editing?.state ?? ""} maxLength={100} />
+          </label>
+          <label className="modal-field">
+            <span>Country <small>Optional</small></span>
+            <input name="country" defaultValue={editing?.country ?? ""} maxLength={100} placeholder="e.g. India" />
           </label>
         </div>
         <label className="modal-field">

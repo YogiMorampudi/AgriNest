@@ -87,6 +87,7 @@ class ProduceListing(models.Model):
     location_name = models.CharField(max_length=180, db_index=True)
     district = models.CharField(max_length=100, blank=True)
     state = models.CharField(max_length=100, blank=True)
+    country = models.CharField(max_length=100, blank=True, db_index=True)
     postal_code = models.CharField(max_length=16, blank=True, db_index=True)
     latitude = models.FloatField(
         null=True,

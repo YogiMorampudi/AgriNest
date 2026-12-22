@@ -68,6 +68,7 @@ export interface ListingRecord {
   location_name: string;
   district: string;
   state: string;
+  country?: string;
   postal_code?: string;
   latitude: number | null;
   longitude: number | null;
@@ -225,6 +226,52 @@ export default function MarketplaceHome() {
     }, 200);
     return () => window.clearTimeout(timer);
   }, [fetchListings]);
+
+  async function geocodeLocation(query: string): Promise<{ lat: number; lng: number } | null> {
+    const trimmed = query.trim();
+    if (!trimmed) return null;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(trimmed)}`,
+        { signal: controller.signal, headers: { Accept: "application/json" } },
+      );
+      if (!res.ok) return null;
+      const rows = (await res.json()) as { lat?: string; lon?: string }[];
+      const first = rows?.[0];
+      if (!first?.lat || !first?.lon) return null;
+      const lat = Number(first.lat);
+      const lng = Number(first.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      return { lat: Number(lat.toFixed(5)), lng: Number(lng.toFixed(5)) };
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function handleLocationSearch(event: FormEvent) {
+    event.preventDefault();
+    const place = locationText.trim();
+    if (place && !coords) {
+      setLocBusy(true);
+      const resolved = await geocodeLocation(place);
+      setLocBusy(false);
+      if (resolved) {
+        setCoords(resolved);
+        setLocStatus(
+          radiusKm === "any"
+            ? `Showing produce in ${place}`
+            : `Showing produce in ${place} and within ${radiusKm} km`,
+        );
+        return;
+      }
+      setLocStatus(`Showing produce matching "${place}"`);
+    }
+    void fetchListings();
+  }
 
   function detectLocation() {
     if (!navigator.geolocation) {
@@ -435,10 +482,7 @@ export default function MarketplaceHome() {
 
           <form
             className="market-location-bar"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void fetchListings();
-            }}
+            onSubmit={handleLocationSearch}
           >
             <button type="button" className="market-loc-btn" onClick={detectLocation} disabled={locBusy}>
               {locBusy ? <LoaderCircle className="farms-spinner" size={15} /> : <LocateFixed size={15} />}
@@ -472,7 +516,7 @@ export default function MarketplaceHome() {
               aria-label="Search radius"
               value={radiusKm}
               onChange={(e) => setRadiusKm(e.target.value)}
-              disabled={!coords}
+              disabled={!coords && !locationText.trim()}
             >
               <option value="10">Within 10 km</option>
               <option value="25">Within 25 km</option>
@@ -595,9 +639,9 @@ export default function MarketplaceHome() {
         ) : listings.length === 0 ? (
           <div className="market-empty">
             <Package size={32} />
-            <h2>No produce listings found here yet</h2>
+            <h2>{locationText.trim() || coords ? "No products available in this location" : "No produce listings found here yet"}</h2>
             <p>
-              Try expanding your radius, clearing filters, or searching another village or city. Farmers can publish fresh harvests directly from their AgriNest dashboard.
+              Try expanding your radius, clearing filters, or searching another village, city, district, state, or PIN code. Farmers can publish fresh harvests directly from their AgriNest dashboard.
             </p>
             <div className="market-cta-group">
               {(category !== "all" || organicOnly || searchText || locationText || coords) && (
@@ -640,6 +684,7 @@ export default function MarketplaceHome() {
                       <span className={`listing-pill ${item.is_organic ? "listing-pill-organic" : ""}`}>
                         {item.is_organic ? "Organic" : item.category_label}
                       </span>
+                      <span className="listing-pill">{item.availability_status_label}</span>
                       {item.distance_km !== null && (
                         <span className="listing-pill listing-pill-distance">{item.distance_km} km away</span>
                       )}
@@ -653,7 +698,10 @@ export default function MarketplaceHome() {
                       </span>
                     </div>
                     <div className="listing-meta">
-                      <span><MapPin size={13} /> {item.location_name}{item.district ? `, ${item.district}` : ""}</span>
+                      <span>
+                        <MapPin size={13} />{" "}
+                        {[item.location_name, item.district, item.state, item.country].filter(Boolean).join(", ")}
+                      </span>
                       <span><Package size={13} /> {item.quantity_available} {item.unit} available</span>
                     </div>
                     <div className="listing-footer">

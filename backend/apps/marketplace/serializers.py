@@ -56,6 +56,7 @@ class ProduceListingSerializer(serializers.ModelSerializer):
             "location_name",
             "district",
             "state",
+            "country",
             "postal_code",
             "latitude",
             "longitude",
