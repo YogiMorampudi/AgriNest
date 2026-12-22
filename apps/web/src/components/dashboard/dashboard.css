@@ -254,7 +254,7 @@
 .module-empty-state > span:last-child { color: var(--text-muted); font-size: 10px; line-height: 1.6; }
 .module-preview > .glass-button { min-height: 36px; }
 
-.farms-panel { animation: card-in .3s ease both; }
+.farms-panel { animation: card-in .3s ease backwards; }
 .farms-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin: 4px 0 18px; }
 .farms-heading h1 { margin: 7px 0 5px; color: var(--text-primary); font-size: clamp(24px, 2.4vw, 31px); font-weight: 620; letter-spacing: -1px; }
 .farms-heading p { margin: 0; color: var(--text-muted); font-size: 11px; }
@@ -354,7 +354,7 @@
 .modal-farm-error { margin-bottom: 10px; }
 .farms-spinner, .farm-modal-spinner { animation: farm-spin .8s linear infinite; }
 @keyframes farm-spin { to { transform: rotate(360deg); } }
-.crops-panel { animation: card-in .3s ease both; }
+.crops-panel { animation: card-in .3s ease backwards; }
 .crops-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
 .crop-record { min-width: 0; padding: 17px; animation: card-in .3s ease both; }
 .crop-record-heading { display: flex; min-width: 0; align-items: flex-start; gap: 9px; }
@@ -377,9 +377,9 @@
 .modal-field textarea { min-height: 72px; padding: 10px 11px; resize: vertical; }
 .modal-field select:focus, .modal-field textarea:focus { border-color: rgba(53, 134, 83, .5); box-shadow: 0 0 0 3px rgba(70, 146, 96, .1); }
 
-.modal-backdrop { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; padding: 16px; overflow-y: auto; background: rgba(9, 20, 14, .56); backdrop-filter: blur(8px); animation: fade-in .15s ease-out; }
-.glass-modal { display: flex; flex-direction: column; width: min(100%, 640px); max-height: min(90dvh, 760px); padding: 22px; overflow: hidden; background: var(--surface-strong); box-shadow: 0 24px 64px rgba(0, 0, 0, .35); animation: modal-in .2s ease-out; }
-.theme-dark .glass-modal { background: rgba(20, 34, 26, .96); border-color: rgba(255, 255, 255, .16); }
+.modal-backdrop { position: fixed; z-index: 60; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(9, 20, 14, .65); backdrop-filter: blur(8px); animation: fade-in .15s ease-out; }
+.glass-modal { display: flex; flex-direction: column; width: min(100%, 640px); max-height: min(88dvh, 740px); padding: 22px; overflow: hidden; border: 1px solid rgba(23, 75, 50, .14); border-radius: 18px; background: #f8fbf8; box-shadow: 0 24px 64px rgba(0, 0, 0, .35); animation: modal-in .2s ease-out; }
+.dashboard-app.theme-dark .glass-modal { background: #15241c; border-color: rgba(255, 255, 255, .16); }
 .modal-heading { display: flex; flex: 0 0 auto; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .modal-heading h2 { margin: 6px 0 0; color: var(--text-primary); font-size: 18px; font-weight: 650; letter-spacing: -.3px; }
 .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; scrollbar-width: thin; }
