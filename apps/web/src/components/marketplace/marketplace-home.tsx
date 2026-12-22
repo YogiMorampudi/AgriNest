@@ -15,11 +15,13 @@ import {
   Mail,
   Map as MapIcon,
   MapPin,
+  Moon,
   Package,
   Phone,
   Search,
   ShoppingBag,
   Sprout,
+  Sun,
   Wheat,
   X,
 } from "lucide-react";
@@ -136,6 +138,30 @@ export default function MarketplaceHome() {
   const [orderBusy, setOrderBusy] = useState(false);
   const [orderSuccess, setOrderSuccess] = useState("");
   const [orderError, setOrderError] = useState("");
+  const [dark, setDark] = useState(false);
+
+  useEffect(() => {
+    const sync = () => {
+      const isDark = window.localStorage.getItem("agrinest-theme") === "dark";
+      setDark(isDark);
+      document.documentElement.classList.toggle("theme-dark", isDark);
+    };
+    sync();
+    window.addEventListener("storage", sync);
+    window.addEventListener("agrinest-theme-change", sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("agrinest-theme-change", sync);
+    };
+  }, []);
+
+  function toggleTheme() {
+    const nextDark = !dark;
+    window.localStorage.setItem("agrinest-theme", nextDark ? "dark" : "light");
+    document.documentElement.classList.toggle("theme-dark", nextDark);
+    setDark(nextDark);
+    window.dispatchEvent(new Event("agrinest-theme-change"));
+  }
 
   const fetchListings = useCallback(async () => {
     setLoading(true);
@@ -299,6 +325,15 @@ export default function MarketplaceHome() {
               </p>
             </div>
             <div className="market-cta-group">
+              <button
+                type="button"
+                className="market-theme-btn"
+                onClick={toggleTheme}
+                aria-label={`Switch to ${dark ? "light" : "dark"} theme`}
+                title={`Switch to ${dark ? "light" : "dark"} theme`}
+              >
+                {dark ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
               <Link className="button button-green button-small" href="/dashboard">
                 <Sprout size={15} /> Sell your produce
               </Link>
