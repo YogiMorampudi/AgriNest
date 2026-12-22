@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   ShoppingCart,
   Sprout,
+  Store,
   Users,
   Wheat,
   X,
@@ -46,6 +47,7 @@ export type DashboardSection =
   | "workers"
   | "harvest"
   | "sales"
+  | "marketplace"
   | "expenses"
   | "income"
   | "analytics"
@@ -81,6 +83,7 @@ const navigationGroups: { label: string; items: NavigationItem[] }[] = [
   {
     label: "BUSINESS",
     items: [
+      { id: "marketplace", label: "Marketplace", icon: Store },
       { id: "sales", label: "Sales", icon: ShoppingCart },
       { id: "expenses", label: "Expenses", icon: Receipt },
       { id: "income", label: "Income", icon: CircleDollarSign },

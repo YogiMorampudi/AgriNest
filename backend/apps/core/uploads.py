@@ -87,3 +87,10 @@ def activity_attachment_upload_path(instance, filename: str) -> str:
     if ext not in ATTACHMENT_EXTENSIONS:
         ext = ".bin"
     return f"activities/{instance.farm_id}/{uuid.uuid4().hex}{ext}"
+
+
+def marketplace_photo_upload_path(instance, filename: str) -> str:
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in IMAGE_EXTENSIONS:
+        ext = ".bin"
+    return f"marketplace/{instance.seller_id}/{uuid.uuid4().hex}{ext}"

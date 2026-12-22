@@ -1,0 +1,22 @@
+from rest_framework.permissions import BasePermission, SAFE_METHODS
+
+
+class IsSellerOrReadOnly(BasePermission):
+    def has_object_permission(self, request, view, obj):
+        if request.method in SAFE_METHODS:
+            return True
+        if not request.user or not request.user.is_authenticated:
+            return False
+        return obj.seller_id == request.user.pk or request.user.is_superuser
+
+
+class IsOrderParticipant(BasePermission):
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated)
+
+    def has_object_permission(self, request, view, obj):
+        return (
+            obj.buyer_id == request.user.pk
+            or obj.seller_id == request.user.pk
+            or request.user.is_superuser
+        )

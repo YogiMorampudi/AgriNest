@@ -1,0 +1,456 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  AlertCircle,
+  LoaderCircle,
+  LocateFixed,
+  MapPin,
+  Package,
+  Pencil,
+  Plus,
+  ShoppingBag,
+  Store,
+  Trash2,
+} from "lucide-react";
+import { authRequest } from "@/lib/auth-client";
+import type { ApiPage } from "@/lib/api-pagination";
+import { GlassButton, GlassCard, GlassModal } from "./glass";
+import type { ListingRecord, ProduceCategory } from "@/components/marketplace/marketplace-home";
+import "@/components/marketplace/marketplace.css";
+
+interface OrderRecord {
+  id: string;
+  listing_title: string;
+  listing_unit: string;
+  listing_location: string;
+  buyer_name: string;
+  seller_name: string;
+  user_role: "buyer" | "seller";
+  quantity: string;
+  unit_price: string;
+  total_price: string;
+  status: "pending" | "confirmed" | "ready" | "completed" | "cancelled";
+  status_label: string;
+  delivery_location: string;
+  contact_phone: string;
+  notes: string;
+  created_at: string;
+}
+
+const categories: { value: ProduceCategory; label: string }[] = [
+  { value: "crop", label: "Crops" },
+  { value: "fruit", label: "Fruits" },
+  { value: "vegetable", label: "Vegetables" },
+  { value: "flower", label: "Flowers" },
+  { value: "grain", label: "Grains" },
+  { value: "spice", label: "Spices" },
+  { value: "herb", label: "Herbs" },
+  { value: "other", label: "Other" },
+];
+
+const currency = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+export default function MarketplacePanel() {
+  const [tab, setTab] = useState<"listings" | "incoming" | "my_orders">("listings");
+  const [listings, setListings] = useState<ListingRecord[]>([]);
+  const [incomingOrders, setIncomingOrders] = useState<OrderRecord[]>([]);
+  const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<ListingRecord | null>(null);
+  const [latVal, setLatVal] = useState("");
+  const [lngVal, setLngVal] = useState("");
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [mine, incoming, buyer] = await Promise.all([
+        authRequest<ApiPage<ListingRecord>>("/api/v1/marketplace/listings/mine/"),
+        authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=seller"),
+        authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=buyer"),
+      ]);
+      setListings(mine.results);
+      setIncomingOrders(incoming.results);
+      setMyOrders(buyer.results);
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load marketplace data.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      authRequest<ApiPage<ListingRecord>>("/api/v1/marketplace/listings/mine/"),
+      authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=seller"),
+      authRequest<ApiPage<OrderRecord>>("/api/v1/marketplace/orders/?role=buyer"),
+    ])
+      .then(([mine, incoming, buyer]) => {
+        if (!active) return;
+        setListings(mine.results);
+        setIncomingOrders(incoming.results);
+        setMyOrders(buyer.results);
+        setError("");
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : "Could not load marketplace data.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function openCreate() {
+    setEditing(null);
+    setLatVal("");
+    setLngVal("");
+    setError("");
+    setNotice("");
+    setModalOpen(true);
+  }
+
+  function openEdit(item: ListingRecord) {
+    setEditing(item);
+    setLatVal(item.latitude !== null ? String(item.latitude) : "");
+    setLngVal(item.longitude !== null ? String(item.longitude) : "");
+    setError("");
+    setNotice("");
+    setModalOpen(true);
+  }
+
+  function useCurrentGps() {
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition((pos) => {
+      setLatVal(pos.coords.latitude.toFixed(5));
+      setLngVal(pos.coords.longitude.toFixed(5));
+    });
+  }
+
+  async function saveListing(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setNotice("");
+    const raw = new FormData(event.currentTarget);
+    const payload = new FormData();
+    payload.set("title", String(raw.get("title") ?? "").trim());
+    payload.set("category", String(raw.get("category") ?? "vegetable"));
+    payload.set("variety", String(raw.get("variety") ?? "").trim());
+    payload.set("description", String(raw.get("description") ?? "").trim());
+    payload.set("price_per_unit", String(raw.get("price_per_unit") ?? ""));
+    payload.set("unit", String(raw.get("unit") ?? "kg").trim());
+    payload.set("quantity_available", String(raw.get("quantity_available") ?? "0"));
+    payload.set("min_order_quantity", String(raw.get("min_order_quantity") ?? "1"));
+    payload.set("is_organic", raw.get("is_organic") === "on" ? "true" : "false");
+    payload.set("availability_status", String(raw.get("availability_status") ?? "available"));
+    payload.set("location_name", String(raw.get("location_name") ?? "").trim());
+    payload.set("district", String(raw.get("district") ?? "").trim());
+    payload.set("state", String(raw.get("state") ?? "").trim());
+    if (latVal.trim() && lngVal.trim()) {
+      payload.set("latitude", latVal.trim());
+      payload.set("longitude", lngVal.trim());
+    }
+    const file = raw.get("photo");
+    if (file instanceof File && file.size > 0) payload.set("photo", file);
+
+    try {
+      await authRequest<ListingRecord>(
+        editing ? `/api/v1/marketplace/listings/${editing.id}/` : "/api/v1/marketplace/listings/",
+        { method: editing ? "PATCH" : "POST", body: payload },
+      );
+      setModalOpen(false);
+      setEditing(null);
+      setNotice(editing ? "Listing updated." : "Produce listing published to marketplace!");
+      await loadAll();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not save listing.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteListing(item: ListingRecord) {
+    setSaving(true);
+    setError("");
+    try {
+      await authRequest<null>(`/api/v1/marketplace/listings/${item.id}/`, { method: "DELETE" });
+      setNotice(`Removed "${item.title}".`);
+      await loadAll();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not delete listing.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function updateOrderStatus(orderId: string, status: OrderRecord["status"]) {
+    setSaving(true);
+    setError("");
+    try {
+      await authRequest<OrderRecord>(`/api/v1/marketplace/orders/${orderId}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setNotice(`Order updated to ${status}.`);
+      await loadAll();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not update order.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="farms-panel" aria-labelledby="marketplace-panel-heading">
+      <header className="farms-heading">
+        <div>
+          <span className="section-eyebrow">BUY &amp; SELL DIRECT</span>
+          <h1 id="marketplace-panel-heading">Marketplace</h1>
+          <p>Publish produce listings with location and manage incoming &amp; placed orders.</p>
+        </div>
+        <div className="farms-heading-actions">
+          <GlassButton onClick={openCreate}><Plus size={15} /> Add listing</GlassButton>
+        </div>
+      </header>
+
+      <div className="market-tabs" role="tablist">
+        <button type="button" className={`market-tab ${tab === "listings" ? "is-active" : ""}`} onClick={() => setTab("listings")}>
+          My listings ({listings.length})
+        </button>
+        <button type="button" className={`market-tab ${tab === "incoming" ? "is-active" : ""}`} onClick={() => setTab("incoming")}>
+          Incoming orders ({incomingOrders.length})
+        </button>
+        <button type="button" className={`market-tab ${tab === "my_orders" ? "is-active" : ""}`} onClick={() => setTab("my_orders")}>
+          My orders ({myOrders.length})
+        </button>
+      </div>
+
+      {notice && <p className="farms-notice" role="status">{notice}</p>}
+      {error && !modalOpen && <p className="farms-error" role="alert"><AlertCircle size={15} />{error}</p>}
+
+      {loading ? (
+        <div className="farms-loading glass-card" role="status"><LoaderCircle className="farms-spinner" size={21} /> Loading marketplace…</div>
+      ) : tab === "listings" ? (
+        listings.length > 0 ? (
+          <div className="crops-grid">
+            {listings.map((item) => (
+              <GlassCard className="crop-record" key={item.id}>
+                <div className="crop-record-heading">
+                  <span className="crop-record-icon"><Store size={18} /></span>
+                  <div className="crop-record-title">
+                    <h2>{item.title}</h2>
+                    <p>{currency.format(Number(item.price_per_unit))} / {item.unit}</p>
+                  </div>
+                  <div className="farm-record-actions">
+                    <GlassButton variant="icon" aria-label={`Edit ${item.title}`} onClick={() => openEdit(item)} disabled={saving}>
+                      <Pencil size={14} />
+                    </GlassButton>
+                    <GlassButton variant="icon" aria-label={`Delete ${item.title}`} onClick={() => void deleteListing(item)} disabled={saving}>
+                      <Trash2 size={14} />
+                    </GlassButton>
+                  </div>
+                </div>
+                <div className="record-badges">
+                  <span className="record-badge">{item.category_label}</span>
+                  <span className="record-badge record-badge-muted">{item.availability_status_label}</span>
+                  {item.is_organic && <span className="record-badge health-healthy">Organic</span>}
+                </div>
+                <div className="crop-record-details">
+                  <span><Package size={14} /> Available <strong>{item.quantity_available} {item.unit}</strong></span>
+                  <span><MapPin size={14} /> Location <strong>{item.location_name}</strong></span>
+                </div>
+              </GlassCard>
+            ))}
+          </div>
+        ) : (
+          <div className="farms-empty glass-card">
+            <span className="farms-empty-icon"><Store size={24} /></span>
+            <h2>No produce listings yet</h2>
+            <p>Publish crops, fruits, vegetables, or flowers so nearby buyers can discover and order directly.</p>
+            <GlassButton onClick={openCreate}><Plus size={15} /> Publish first listing</GlassButton>
+          </div>
+        )
+      ) : tab === "incoming" ? (
+        incomingOrders.length > 0 ? (
+          <div className="activities-timeline">
+            {incomingOrders.map((order) => (
+              <GlassCard className="activity-entry" key={order.id}>
+                <div className="farm-record-heading">
+                  <span className="farm-record-icon"><ShoppingBag size={17} /></span>
+                  <div className="activity-entry-title">
+                    <h2>{order.listing_title} — {order.quantity} {order.listing_unit}</h2>
+                    <p>Buyer: {order.buyer_name} · {order.contact_phone} · {order.delivery_location}</p>
+                  </div>
+                  <span className="record-badge">{order.status_label}</span>
+                </div>
+                <div className="activity-entry-meta">
+                  <span>Total: <strong>{currency.format(Number(order.total_price))}</strong></span>
+                  {order.status === "pending" && (
+                    <GlassButton onClick={() => void updateOrderStatus(order.id, "confirmed")} disabled={saving}>Confirm</GlassButton>
+                  )}
+                  {order.status === "confirmed" && (
+                    <GlassButton onClick={() => void updateOrderStatus(order.id, "ready")} disabled={saving}>Mark Ready</GlassButton>
+                  )}
+                  {order.status === "ready" && (
+                    <GlassButton onClick={() => void updateOrderStatus(order.id, "completed")} disabled={saving}>Complete</GlassButton>
+                  )}
+                  {(order.status === "pending" || order.status === "confirmed") && (
+                    <GlassButton variant="quiet" onClick={() => void updateOrderStatus(order.id, "cancelled")} disabled={saving}>Cancel</GlassButton>
+                  )}
+                </div>
+              </GlassCard>
+            ))}
+          </div>
+        ) : (
+          <div className="farms-empty glass-card">
+            <span className="farms-empty-icon"><ShoppingBag size={24} /></span>
+            <h2>No incoming orders yet</h2>
+            <p>Orders placed by buyers on your listings will appear here.</p>
+          </div>
+        )
+      ) : myOrders.length > 0 ? (
+        <div className="activities-timeline">
+          {myOrders.map((order) => (
+            <GlassCard className="activity-entry" key={order.id}>
+              <div className="farm-record-heading">
+                <span className="farm-record-icon"><ShoppingBag size={17} /></span>
+                <div className="activity-entry-title">
+                  <h2>{order.listing_title} — {order.quantity} {order.listing_unit}</h2>
+                  <p>Seller: {order.seller_name} · {order.listing_location}</p>
+                </div>
+                <span className="record-badge">{order.status_label}</span>
+              </div>
+              <div className="activity-entry-meta">
+                <span>Total: <strong>{currency.format(Number(order.total_price))}</strong></span>
+                {order.status === "pending" && (
+                  <GlassButton variant="quiet" onClick={() => void updateOrderStatus(order.id, "cancelled")} disabled={saving}>
+                    Cancel order
+                  </GlassButton>
+                )}
+              </div>
+            </GlassCard>
+          ))}
+        </div>
+      ) : (
+        <div className="farms-empty glass-card">
+          <span className="farms-empty-icon"><ShoppingBag size={24} /></span>
+          <h2>No orders placed yet</h2>
+          <p>Browse nearby fresh produce on the AgriNest home page to place your first order.</p>
+        </div>
+      )}
+
+      <GlassModal
+        open={modalOpen}
+        title={editing ? "Edit produce listing" : "Publish produce listing"}
+        eyebrow="MARKETPLACE"
+        onClose={() => { if (!saving) { setModalOpen(false); setEditing(null); setError(""); } }}
+        onSubmit={saveListing}
+        submitLabel={editing ? "Save changes" : "Publish listing"}
+        submitting={saving}
+      >
+        {error && <p className="farms-error modal-farm-error" role="alert"><AlertCircle size={15} />{error}</p>}
+        <div className="farm-form-row">
+          <label className="modal-field">
+            <span>Produce title</span>
+            <input name="title" defaultValue={editing?.title ?? ""} required maxLength={150} placeholder="e.g. Fresh Red Tomatoes" autoFocus />
+          </label>
+          <label className="modal-field">
+            <span>Category</span>
+            <select name="category" defaultValue={editing?.category ?? "vegetable"} required>
+              {categories.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="farm-form-row">
+          <label className="modal-field">
+            <span>Price per unit (INR)</span>
+            <input name="price_per_unit" type="number" min="0.01" step="0.01" defaultValue={editing?.price_per_unit ?? ""} required />
+          </label>
+          <label className="modal-field">
+            <span>Unit</span>
+            <input name="unit" defaultValue={editing?.unit ?? "kg"} required maxLength={32} placeholder="kg, dozen, quintal, bunch" />
+          </label>
+        </div>
+        <div className="farm-form-row">
+          <label className="modal-field">
+            <span>Available quantity</span>
+            <input name="quantity_available" type="number" min="0" step="0.01" defaultValue={editing?.quantity_available ?? ""} required />
+          </label>
+          <label className="modal-field">
+            <span>Min order quantity</span>
+            <input name="min_order_quantity" type="number" min="0.01" step="0.01" defaultValue={editing?.min_order_quantity ?? "1"} required />
+          </label>
+        </div>
+        <div className="farm-form-row">
+          <label className="modal-field">
+            <span>Village / City</span>
+            <input name="location_name" defaultValue={editing?.location_name ?? ""} required maxLength={180} placeholder="e.g. Kothagudem" />
+          </label>
+          <label className="modal-field">
+            <span>District <small>Optional</small></span>
+            <input name="district" defaultValue={editing?.district ?? ""} maxLength={100} />
+          </label>
+        </div>
+        <div className="farm-form-row">
+          <label className="modal-field">
+            <span>State <small>Optional</small></span>
+            <input name="state" defaultValue={editing?.state ?? ""} maxLength={100} />
+          </label>
+          <label className="modal-field">
+            <span>Availability</span>
+            <select name="availability_status" defaultValue={editing?.availability_status ?? "available"}>
+              <option value="available">Available</option>
+              <option value="low_stock">Low Stock</option>
+              <option value="sold_out">Sold Out</option>
+              <option value="paused">Paused</option>
+            </select>
+          </label>
+        </div>
+        <div className="farm-form-row">
+          <label className="modal-field">
+            <span>Latitude <small>For map &amp; distance</small></span>
+            <input type="number" step="0.00001" value={latVal} onChange={(e) => setLatVal(e.target.value)} placeholder="17.55000" />
+          </label>
+          <label className="modal-field">
+            <span>Longitude</span>
+            <input type="number" step="0.00001" value={lngVal} onChange={(e) => setLngVal(e.target.value)} placeholder="80.62000" />
+          </label>
+        </div>
+        <button type="button" className="market-loc-btn" onClick={useCurrentGps} style={{ marginBottom: 10 }}>
+          <LocateFixed size={14} /> Use current GPS coordinates
+        </button>
+        <div className="farm-form-row">
+          <label className="modal-field">
+            <span>Variety <small>Optional</small></span>
+            <input name="variety" defaultValue={editing?.variety ?? ""} maxLength={120} />
+          </label>
+          <label className="modal-field">
+            <span>Photo <small>JPG/PNG/WebP, max 5 MB</small></span>
+            <input name="photo" type="file" accept=".jpg,.jpeg,.png,.webp" />
+          </label>
+        </div>
+        <label className="auth-checkbox" style={{ marginBottom: 10 }}>
+          <input type="checkbox" name="is_organic" defaultChecked={editing?.is_organic ?? false} />
+          <span>Organic produce</span>
+        </label>
+        <label className="modal-field">
+          <span>Description <small>Optional</small></span>
+          <textarea name="description" defaultValue={editing?.description ?? ""} maxLength={1500} rows={2} />
+        </label>
+      </GlassModal>
+    </section>
+  );
+}

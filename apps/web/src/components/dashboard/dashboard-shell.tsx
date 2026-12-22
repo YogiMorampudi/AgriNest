@@ -48,6 +48,7 @@ import FarmsPanel from "./farms-panel";
 import CropsPanel from "./crops-panel";
 import ActivitiesPanel from "./activities-panel";
 import InventoryPanel from "./inventory-panel";
+import MarketplacePanel from "./marketplace-panel";
 import "./dashboard.css";
 
 type PreviewTask = {
@@ -171,6 +172,7 @@ const modules: Record<Exclude<DashboardSection, "dashboard">, { title: string; d
   irrigation: { title: "Irrigation", description: "Plan watering schedules and review irrigation activity.", icon: Droplets },
   workers: { title: "Workers", description: "Coordinate farm teams, attendance, and wage records.", icon: Activity },
   harvest: { title: "Harvest", description: "Record crop yields, quality grades, and storage.", icon: Wheat },
+  marketplace: { title: "Marketplace", description: "List produce for nearby buyers and manage orders.", icon: CircleDollarSign },
   sales: { title: "Sales", description: "Organize customers, sales, and payment status.", icon: CircleDollarSign },
   expenses: { title: "Expenses", description: "Understand where your farm costs are going.", icon: Wallet },
   income: { title: "Income", description: "Keep farm income records in one easy-to-review place.", icon: CircleDollarSign },
@@ -189,6 +191,7 @@ const navItems: { id: DashboardSection; label: string }[] = [
   { id: "irrigation", label: "Irrigation" },
   { id: "workers", label: "Workers" },
   { id: "harvest", label: "Harvest" },
+  { id: "marketplace", label: "Marketplace" },
   { id: "sales", label: "Sales" },
   { id: "expenses", label: "Expenses" },
   { id: "income", label: "Income" },
@@ -342,7 +345,7 @@ export default function DashboardShell() {
             </div>
           )}
 
-          {activeSection === "dashboard" || activeSection === "farms" || activeSection === "crops" || activeSection === "activities" || activeSection === "inventory" ? (
+          {activeSection === "dashboard" || activeSection === "farms" || activeSection === "crops" || activeSection === "activities" || activeSection === "inventory" || activeSection === "marketplace" ? (
             <div className="preview-banner farms-live-banner">
               <span className="preview-dot" />
               <span>
@@ -394,6 +397,8 @@ export default function DashboardShell() {
               onOpenFarms={() => selectSection("farms")}
               onDataChanged={() => void refreshSummary()}
             />
+          ) : activeSection === "marketplace" ? (
+            <MarketplacePanel />
           ) : (
             <ModulePreview section={activeSection} onBack={() => selectSection("dashboard")} />
           )}

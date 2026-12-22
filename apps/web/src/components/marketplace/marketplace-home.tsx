@@ -1,0 +1,718 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import Link from "next/link";
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  ExternalLink,
+  Flower2,
+  Leaf,
+  List,
+  LoaderCircle,
+  LocateFixed,
+  Mail,
+  Map as MapIcon,
+  MapPin,
+  Package,
+  Phone,
+  Search,
+  ShoppingBag,
+  Sprout,
+  Wheat,
+  X,
+} from "lucide-react";
+import { authRequest } from "@/lib/auth-client";
+import { useAuth } from "@/components/auth/auth-provider";
+import type { ApiPage } from "@/lib/api-pagination";
+import "./marketplace.css";
+
+export type ProduceCategory =
+  | "crop"
+  | "fruit"
+  | "vegetable"
+  | "flower"
+  | "grain"
+  | "spice"
+  | "herb"
+  | "other";
+
+export interface ListingRecord {
+  id: string;
+  seller_id: number;
+  seller_name: string;
+  is_owner: boolean;
+  title: string;
+  category: ProduceCategory;
+  category_label: string;
+  variety: string;
+  description: string;
+  price_per_unit: string;
+  unit: string;
+  quantity_available: string;
+  min_order_quantity: string;
+  is_organic: boolean;
+  availability_status: "available" | "low_stock" | "sold_out" | "paused";
+  availability_status_label: string;
+  available_from: string | null;
+  location_name: string;
+  district: string;
+  state: string;
+  latitude: number | null;
+  longitude: number | null;
+  distance_km: number | null;
+  has_photo: boolean;
+  created_at: string;
+}
+
+interface SellerContact {
+  seller_name: string;
+  email: string;
+  mobile_number: string;
+  location_name: string;
+  district: string;
+  state: string;
+}
+
+const categoryFilters: { value: ProduceCategory | "all"; label: string }[] = [
+  { value: "all", label: "All produce" },
+  { value: "crop", label: "Crops" },
+  { value: "fruit", label: "Fruits" },
+  { value: "vegetable", label: "Vegetables" },
+  { value: "flower", label: "Flowers" },
+  { value: "grain", label: "Grains" },
+  { value: "spice", label: "Spices" },
+  { value: "herb", label: "Herbs" },
+];
+
+const currency = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2,
+});
+
+function photoUrl(id: string) {
+  const apiBase =
+    typeof window !== "undefined" && process.env.NODE_ENV === "production"
+      ? ""
+      : (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+  return `${apiBase}/api/v1/marketplace/listings/${id}/photo/`;
+}
+
+function CategoryIcon({ category }: { category: ProduceCategory }) {
+  if (category === "flower") return <Flower2 size={38} strokeWidth={1.3} />;
+  if (category === "grain") return <Wheat size={38} strokeWidth={1.3} />;
+  if (category === "vegetable" || category === "herb") return <Leaf size={38} strokeWidth={1.3} />;
+  return <Sprout size={38} strokeWidth={1.3} />;
+}
+
+export default function MarketplaceHome() {
+  const { user } = useAuth();
+  const [listings, setListings] = useState<ListingRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [category, setCategory] = useState<ProduceCategory | "all">("all");
+  const [organicOnly, setOrganicOnly] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [locationText, setLocationText] = useState("");
+  const [radiusKm, setRadiusKm] = useState("50");
+  const [ordering, setOrdering] = useState("distance");
+  const [viewMode, setViewMode] = useState<"list" | "map">("list");
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locStatus, setLocStatus] = useState("");
+  const [locBusy, setLocBusy] = useState(false);
+
+  const [selected, setSelected] = useState<ListingRecord | null>(null);
+  const [mapSelectedId, setMapSelectedId] = useState<string | null>(null);
+  const [contact, setContact] = useState<SellerContact | null>(null);
+  const [contactError, setContactError] = useState("");
+  const [contactLoading, setContactLoading] = useState(false);
+  const [orderQty, setOrderQty] = useState("");
+  const [deliveryLocation, setDeliveryLocation] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [orderNotes, setOrderNotes] = useState("");
+  const [orderBusy, setOrderBusy] = useState(false);
+  const [orderSuccess, setOrderSuccess] = useState("");
+  const [orderError, setOrderError] = useState("");
+
+  const fetchListings = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    const params = new URLSearchParams();
+    if (category !== "all") params.set("category", category);
+    if (organicOnly) params.set("organic", "true");
+    if (searchText.trim()) params.set("search", searchText.trim());
+    if (locationText.trim()) params.set("location", locationText.trim());
+    if (coords) {
+      params.set("lat", String(coords.lat));
+      params.set("lng", String(coords.lng));
+      if (radiusKm !== "any") params.set("radius_km", radiusKm);
+    }
+    if (ordering && (ordering !== "distance" || coords)) {
+      params.set("ordering", ordering);
+    }
+    const qs = params.toString();
+    try {
+      const data = await authRequest<ApiPage<ListingRecord>>(
+        qs ? `/api/v1/marketplace/listings/?${qs}` : "/api/v1/marketplace/listings/",
+      );
+      setListings(data.results);
+      setTotal(data.count);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load nearby produce.");
+    } finally {
+      setLoading(false);
+    }
+  }, [category, coords, locationText, ordering, organicOnly, radiusKm, searchText]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void fetchListings();
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [fetchListings]);
+
+  function detectLocation() {
+    if (!navigator.geolocation) {
+      setLocStatus("Location detection is not supported in this browser. Search your village or city manually.");
+      return;
+    }
+    setLocBusy(true);
+    setLocStatus("Detecting your current location…");
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setCoords({
+          lat: Number(position.coords.latitude.toFixed(5)),
+          lng: Number(position.coords.longitude.toFixed(5)),
+        });
+        setLocationText("");
+        setOrdering("distance");
+        setLocStatus(`Showing produce near ${position.coords.latitude.toFixed(3)}, ${position.coords.longitude.toFixed(3)}.`);
+        setLocBusy(false);
+      },
+      () => {
+        setLocStatus("Location permission denied. Enter your village, town, or city manually.");
+        setLocBusy(false);
+      },
+      { timeout: 10000, maximumAge: 60000 },
+    );
+  }
+
+  function openListing(item: ListingRecord) {
+    setSelected(item);
+    setContact(null);
+    setContactError("");
+    setOrderSuccess("");
+    setOrderError("");
+    setOrderQty(item.min_order_quantity);
+    setContactPhone(user?.mobile_number ?? "");
+    setDeliveryLocation(locationText || "");
+    setOrderNotes("");
+  }
+
+  async function revealContact() {
+    if (!selected) return;
+    setContactLoading(true);
+    setContactError("");
+    try {
+      const info = await authRequest<SellerContact>(`/api/v1/marketplace/listings/${selected.id}/contact/`);
+      setContact(info);
+    } catch (reason) {
+      setContactError(reason instanceof Error ? reason.message : "Sign in to view seller contact details.");
+    } finally {
+      setContactLoading(false);
+    }
+  }
+
+  async function submitOrder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    setOrderBusy(true);
+    setOrderError("");
+    setOrderSuccess("");
+    try {
+      const created = await authRequest<{ total_price: string; status_label: string }>(
+        "/api/v1/marketplace/orders/",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            listing: selected.id,
+            quantity: orderQty,
+            delivery_location: deliveryLocation.trim(),
+            contact_phone: contactPhone.trim(),
+            notes: orderNotes.trim(),
+          }),
+        },
+      );
+      setOrderSuccess(`Order placed (${currency.format(Number(created.total_price))}) · Status: ${created.status_label}. Track it in Dashboard → Marketplace.`);
+      void fetchListings();
+    } catch (reason) {
+      setOrderError(reason instanceof Error ? reason.message : "Could not place order.");
+    } finally {
+      setOrderBusy(false);
+    }
+  }
+
+  const mappable = useMemo(
+    () => listings.filter((item) => item.latitude !== null && item.longitude !== null),
+    [listings],
+  );
+
+  const mapBounds = useMemo(() => {
+    const lats = mappable.map((i) => i.latitude as number);
+    const lngs = mappable.map((i) => i.longitude as number);
+    if (coords) {
+      lats.push(coords.lat);
+      lngs.push(coords.lng);
+    }
+    if (!lats.length) return null;
+    const minLat = Math.min(...lats);
+    const maxLat = Math.max(...lats);
+    const minLng = Math.min(...lngs);
+    const maxLng = Math.max(...lngs);
+    const latSpan = Math.max(0.05, maxLat - minLat);
+    const lngSpan = Math.max(0.05, maxLng - minLng);
+    return { minLat: minLat - latSpan * 0.15, latSpan: latSpan * 1.3, minLng: minLng - lngSpan * 0.15, lngSpan: lngSpan * 1.3 };
+  }, [coords, mappable]);
+
+  const pinPos = (lat: number, lng: number) => {
+    if (!mapBounds) return { left: "50%", top: "50%" };
+    const x = ((lng - mapBounds.minLng) / mapBounds.lngSpan) * 100;
+    const y = (1 - (lat - mapBounds.minLat) / mapBounds.latSpan) * 100;
+    return { left: `${Math.max(8, Math.min(92, x))}%`, top: `${Math.max(12, Math.min(90, y))}%` };
+  };
+
+  const mapSelected = mappable.find((i) => i.id === mapSelectedId) ?? mappable[0] ?? null;
+
+  return (
+    <>
+      <section className="market-hero" id="marketplace">
+        <div className="market-hero-card">
+          <div className="market-hero-top">
+            <div>
+              <div className="eyebrow"><span className="eyebrow-dot" /> LOCATION-BASED FARM MARKETPLACE</div>
+              <h1>Fresh produce, <span>direct from farms near you.</span></h1>
+              <p className="market-hero-sub">
+                Discover nearby crops, fruits, vegetables, and flowers straight from verified local growers — compare prices, distance, and order directly.
+              </p>
+            </div>
+            <div className="market-cta-group">
+              <Link className="button button-green button-small" href="/dashboard">
+                <Sprout size={15} /> Sell your produce
+              </Link>
+              {!user && (
+                <Link className="button button-dark button-small" href="/register">
+                  Join AgriNest <ArrowRight size={14} />
+                </Link>
+              )}
+            </div>
+          </div>
+
+          <form
+            className="market-location-bar"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void fetchListings();
+            }}
+          >
+            <button type="button" className="market-loc-btn" onClick={detectLocation} disabled={locBusy}>
+              {locBusy ? <LoaderCircle className="farms-spinner" size={15} /> : <LocateFixed size={15} />}
+              Near me
+            </button>
+            <label className="market-input-wrap">
+              <MapPin size={15} aria-hidden="true" />
+              <input
+                type="text"
+                value={locationText}
+                onChange={(e) => {
+                  setLocationText(e.target.value);
+                  if (e.target.value.trim()) setCoords(null);
+                }}
+                placeholder="Village, town, district, or city"
+                aria-label="Search by village or city"
+              />
+            </label>
+            <label className="market-input-wrap">
+              <Search size={15} aria-hidden="true" />
+              <input
+                type="search"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Search tomatoes, mangoes, roses, paddy…"
+                aria-label="Search produce"
+              />
+            </label>
+            <select
+              className="market-select"
+              aria-label="Search radius"
+              value={radiusKm}
+              onChange={(e) => setRadiusKm(e.target.value)}
+              disabled={!coords}
+            >
+              <option value="10">Within 10 km</option>
+              <option value="25">Within 25 km</option>
+              <option value="50">Within 50 km</option>
+              <option value="100">Within 100 km</option>
+              <option value="any">Any distance</option>
+            </select>
+            <button type="submit" className="market-search-btn">
+              <Search size={14} /> Find produce
+            </button>
+          </form>
+
+          {(locStatus || coords) && (
+            <div className="market-loc-status" role="status">
+              <MapPin size={13} />
+              <span>{locStatus}</span>
+              {coords && (
+                <button type="button" onClick={() => { setCoords(null); setLocStatus(""); }}>
+                  Clear GPS
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="market-section" aria-label="Nearby produce listings">
+        <div className="market-controls">
+          <div className="market-chips" role="tablist" aria-label="Produce categories">
+            {categoryFilters.map((cat) => (
+              <button
+                key={cat.value}
+                type="button"
+                className={`market-chip ${category === cat.value ? "is-active" : ""}`}
+                onClick={() => setCategory(cat.value)}
+              >
+                {cat.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`market-chip ${organicOnly ? "is-active" : ""}`}
+              onClick={() => setOrganicOnly((v) => !v)}
+            >
+              <Leaf size={13} /> Organic only
+            </button>
+          </div>
+          <div className="market-view-tools">
+            <select
+              className="market-select"
+              aria-label="Sort listings"
+              value={ordering}
+              onChange={(e) => setOrdering(e.target.value)}
+            >
+              <option value="distance">Nearest first</option>
+              <option value="-created_at">Newest first</option>
+              <option value="price_per_unit">Price: Low to High</option>
+              <option value="-price_per_unit">Price: High to Low</option>
+            </select>
+            <div className="market-toggle" role="group" aria-label="View mode">
+              <button type="button" className={viewMode === "list" ? "is-active" : ""} onClick={() => setViewMode("list")}>
+                <List size={14} /> List
+              </button>
+              <button type="button" className={viewMode === "map" ? "is-active" : ""} onClick={() => setViewMode("map")}>
+                <MapIcon size={14} /> Map
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {error && (
+          <div className="market-empty" role="alert">
+            <AlertCircle size={24} />
+            <p>{error}</p>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="market-empty" role="status">
+            <LoaderCircle className="farms-spinner" size={26} />
+            <p>Finding fresh produce near you…</p>
+          </div>
+        ) : listings.length === 0 ? (
+          <div className="market-empty">
+            <Package size={32} />
+            <h2>No produce listings found here yet</h2>
+            <p>
+              Try expanding your radius, clearing filters, or searching another village or city. Farmers can publish fresh harvests directly from their AgriNest dashboard.
+            </p>
+            <div className="market-cta-group">
+              {(category !== "all" || organicOnly || searchText || locationText || coords) && (
+                <button
+                  type="button"
+                  className="market-loc-btn"
+                  onClick={() => {
+                    setCategory("all");
+                    setOrganicOnly(false);
+                    setSearchText("");
+                    setLocationText("");
+                    setCoords(null);
+                    setLocStatus("");
+                  }}
+                >
+                  Clear filters
+                </button>
+              )}
+              <Link className="button button-green button-small" href="/dashboard">
+                List your produce <ArrowRight size={14} />
+              </Link>
+            </div>
+          </div>
+        ) : viewMode === "list" ? (
+          <>
+            <p style={{ margin: "0 0 12px", fontSize: 12, color: "#5c7063" }}>
+              Showing <strong>{listings.length}</strong> of <strong>{total}</strong> available {total === 1 ? "listing" : "listings"}
+            </p>
+            <div className="market-grid">
+              {listings.map((item) => (
+                <button type="button" className="listing-card" key={item.id} onClick={() => openListing(item)}>
+                  <div className="listing-media">
+                    {item.has_photo ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={photoUrl(item.id)} alt={item.title} />
+                    ) : (
+                      <CategoryIcon category={item.category} />
+                    )}
+                    <div className="listing-badges">
+                      <span className={`listing-pill ${item.is_organic ? "listing-pill-organic" : ""}`}>
+                        {item.is_organic ? "Organic" : item.category_label}
+                      </span>
+                      {item.distance_km !== null && (
+                        <span className="listing-pill listing-pill-distance">{item.distance_km} km away</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="listing-body">
+                    <div className="listing-title-row">
+                      <h3>{item.title}</h3>
+                      <span className="listing-price">
+                        {currency.format(Number(item.price_per_unit))}<small>/{item.unit}</small>
+                      </span>
+                    </div>
+                    <div className="listing-meta">
+                      <span><MapPin size={13} /> {item.location_name}{item.district ? `, ${item.district}` : ""}</span>
+                      <span><Package size={13} /> {item.quantity_available} {item.unit} available</span>
+                    </div>
+                    <div className="listing-footer">
+                      <span>Seller: <strong>{item.seller_name}</strong></span>
+                      <span>{item.availability_status_label}</span>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="market-map-layout">
+            <div className="market-map-canvas" aria-label="Map view of nearby produce listings">
+              {coords && mapBounds && (
+                <div className="map-user-pin" style={pinPos(coords.lat, coords.lng)} title="Your location" />
+              )}
+              {mappable.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`map-pin ${mapSelected?.id === item.id ? "is-selected" : ""}`}
+                  style={pinPos(item.latitude as number, item.longitude as number)}
+                  onClick={() => setMapSelectedId(item.id)}
+                >
+                  <MapPin size={12} /> ₹{Number(item.price_per_unit).toFixed(0)}/{item.unit}
+                </button>
+              ))}
+              {mappable.length === 0 && (
+                <div className="market-empty" style={{ border: 0, height: "100%", alignContent: "center" }}>
+                  <MapIcon size={28} />
+                  <p>No listings in this result have GPS coordinates yet. Switch to List view to browse all {total} listings.</p>
+                </div>
+              )}
+              <div className="map-legend">
+                <span><strong>{mappable.length}</strong> mapped</span>
+                {coords && <span>● Your GPS</span>}
+              </div>
+            </div>
+            <div>
+              {mapSelected ? (
+                <div className="listing-card" style={{ cursor: "default" }}>
+                  <div className="listing-media">
+                    {mapSelected.has_photo ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={photoUrl(mapSelected.id)} alt={mapSelected.title} />
+                    ) : (
+                      <CategoryIcon category={mapSelected.category} />
+                    )}
+                  </div>
+                  <div className="listing-body">
+                    <div className="listing-title-row">
+                      <h3>{mapSelected.title}</h3>
+                      <span className="listing-price">
+                        {currency.format(Number(mapSelected.price_per_unit))}<small>/{mapSelected.unit}</small>
+                      </span>
+                    </div>
+                    <div className="listing-meta">
+                      <span><MapPin size={13} /> {mapSelected.location_name}{mapSelected.state ? `, ${mapSelected.state}` : ""}</span>
+                      {mapSelected.distance_km !== null && <span>{mapSelected.distance_km} km away</span>}
+                    </div>
+                    <p style={{ margin: 0, fontSize: 12, color: "#556a5d" }}>
+                      {mapSelected.quantity_available} {mapSelected.unit} available · Min order {mapSelected.min_order_quantity} {mapSelected.unit}
+                    </p>
+                    <div className="market-cta-group" style={{ marginTop: 6 }}>
+                      <button type="button" className="market-search-btn" onClick={() => openListing(mapSelected)}>
+                        View &amp; Order
+                      </button>
+                      <a
+                        className="market-loc-btn"
+                        href={`https://www.google.com/maps?q=${mapSelected.latitude},${mapSelected.longitude}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Google Maps <ExternalLink size={13} />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="market-empty"><p>Select a pin on the map to preview the produce listing.</p></div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {selected && (
+        <div className="market-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSelected(null); }}>
+          <div className="market-modal" role="dialog" aria-modal="true" aria-labelledby="listing-modal-title">
+            <div className="market-modal-head">
+              <div>
+                <span className="section-kicker">{selected.category_label.toUpperCase()} {selected.is_organic ? "· ORGANIC" : ""}</span>
+                <h2 id="listing-modal-title">{selected.title}</h2>
+              </div>
+              <button type="button" className="market-loc-btn" onClick={() => setSelected(null)} aria-label="Close listing details">
+                <X size={16} />
+              </button>
+            </div>
+            {selected.has_photo && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={photoUrl(selected.id)}
+                alt={selected.title}
+                style={{ width: "100%", height: 210, objectFit: "cover", borderRadius: 14, marginBottom: 12 }}
+              />
+            )}
+            <div className="listing-meta" style={{ marginBottom: 10 }}>
+              <span className="listing-price">
+                {currency.format(Number(selected.price_per_unit))}<small>/{selected.unit}</small>
+              </span>
+              <span><Package size={14} /> {selected.quantity_available} {selected.unit} available</span>
+              <span><MapPin size={14} /> {selected.location_name}{selected.district ? `, ${selected.district}` : ""}{selected.state ? `, ${selected.state}` : ""}</span>
+              {selected.distance_km !== null && <span><strong>{selected.distance_km} km</strong> away</span>}
+            </div>
+            {selected.description && (
+              <p style={{ margin: "0 0 12px", color: "#4a6152", fontSize: 13, lineHeight: 1.6 }}>{selected.description}</p>
+            )}
+
+            {contact ? (
+              <div className="market-contact-card">
+                <strong>Seller: {contact.seller_name}</strong>
+                <span><Phone size={13} /> {contact.mobile_number || "Not provided"}</span>
+                <span><Mail size={13} /> {contact.email}</span>
+              </div>
+            ) : (
+              <div className="market-cta-group">
+                {user ? (
+                  <button type="button" className="market-loc-btn" onClick={() => void revealContact()} disabled={contactLoading}>
+                    {contactLoading ? <LoaderCircle className="farms-spinner" size={14} /> : <Phone size={14} />}
+                    Show seller contact
+                  </button>
+                ) : (
+                  <Link className="market-loc-btn" href="/login">
+                    Sign in to contact seller &amp; order
+                  </Link>
+                )}
+                {selected.latitude !== null && selected.longitude !== null && (
+                  <a
+                    className="market-chip"
+                    href={`https://www.google.com/maps?q=${selected.latitude},${selected.longitude}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open in Google Maps <ExternalLink size={13} />
+                  </a>
+                )}
+              </div>
+            )}
+            {contactError && <p className="farms-error" role="alert" style={{ marginTop: 8 }}>{contactError}</p>}
+
+            {user && !selected.is_owner && (
+              <form className="market-order-form" onSubmit={(e) => void submitOrder(e)}>
+                <strong style={{ fontSize: 14, color: "#183126", display: "flex", alignItems: "center", gap: 6 }}>
+                  <ShoppingBag size={16} /> Place an order
+                </strong>
+                <div className="market-order-row">
+                  <label>
+                    Quantity ({selected.unit}, min {selected.min_order_quantity})
+                    <input
+                      type="number"
+                      min={selected.min_order_quantity}
+                      max={selected.quantity_available}
+                      step="0.01"
+                      value={orderQty}
+                      onChange={(e) => setOrderQty(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Your phone number
+                    <input
+                      type="tel"
+                      value={contactPhone}
+                      onChange={(e) => setContactPhone(e.target.value)}
+                      placeholder="+91 98765 43210"
+                      required
+                    />
+                  </label>
+                </div>
+                <label>
+                  Delivery / pickup location
+                  <input
+                    type="text"
+                    value={deliveryLocation}
+                    onChange={(e) => setDeliveryLocation(e.target.value)}
+                    placeholder="Village, street, or market point"
+                    required
+                  />
+                </label>
+                <label>
+                  Notes for seller (optional)
+                  <textarea rows={2} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} maxLength={500} />
+                </label>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <span style={{ fontSize: 13, color: "#365242" }}>
+                    Estimated total: <strong>{currency.format((Number(orderQty) || 0) * Number(selected.price_per_unit))}</strong>
+                  </span>
+                  <button type="submit" className="market-search-btn" disabled={orderBusy}>
+                    {orderBusy ? <LoaderCircle className="farms-spinner" size={14} /> : <ShoppingBag size={14} />}
+                    Place order
+                  </button>
+                </div>
+                {orderError && <p className="farms-error" role="alert">{orderError}</p>}
+                {orderSuccess && (
+                  <p className="farms-notice" role="status" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <CheckCircle2 size={15} /> {orderSuccess}
+                  </p>
+                )}
+              </form>
+            )}
+            {selected.is_owner && (
+              <p style={{ marginTop: 12, fontSize: 12, color: "#5c7063" }}>
+                This is your listing. Manage availability and incoming orders in <Link href="/dashboard" style={{ color: "#1f6b41", fontWeight: 700 }}>Dashboard → Marketplace</Link>.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
