@@ -81,7 +81,7 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
         if self.action == "mine":
             return qs.filter(seller=self.request.user)
         if self.action == "saved_list":
-            return qs.filter(saved_by__user=self.request.user)
+            return qs.filter(saved_by__user=self.request.user).exclude(seller=self.request.user)
         if self.action in ("partial_update", "update", "destroy"):
             return qs if self.request.user.is_superuser else qs.filter(seller=self.request.user)
         if self.action in ("retrieve", "photo", "contact", "toggle_save", "report"):
@@ -100,24 +100,15 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
             ).distinct()
 
         if self.action == "list":
+            # Marketplace discovery only shows other sellers' active listings;
+            # sellers manage their own listings via /listings/mine/ in Dashboard.
+            qs = qs.exclude(seller=self.request.user)
             availability = self.request.query_params.get("availability", "")
-            available_only = self.request.query_params.get("available_only", "true").lower()
             if availability in (
                 ProduceListing.AvailabilityStatus.AVAILABLE,
                 ProduceListing.AvailabilityStatus.LOW_STOCK,
             ):
                 qs = qs.filter(availability_status=availability)
-            elif availability == "all" or available_only != "true":
-                if not self.request.user.is_superuser:
-                    qs = qs.filter(
-                        Q(
-                            availability_status__in=(
-                                ProduceListing.AvailabilityStatus.AVAILABLE,
-                                ProduceListing.AvailabilityStatus.LOW_STOCK,
-                            )
-                        )
-                        | Q(seller=self.request.user)
-                    )
             else:
                 qs = qs.filter(
                     availability_status__in=(

@@ -78,6 +78,12 @@ class MarketplaceFlowTests(APITestCase):
         )
         self.assertEqual(far.status_code, 201)
 
+        # Seller does NOT see their own listings in Marketplace discovery,
+        # and still sees them in /listings/mine/
+        self.assertEqual(self.client.get("/api/v1/marketplace/listings/").data["count"], 0)
+        self.assertEqual(self.client.get("/api/v1/marketplace/listings/?availability=all").data["count"], 0)
+        self.assertEqual(self.client.get("/api/v1/marketplace/listings/mine/").data["count"], 2)
+
         # Unauthenticated users cannot access ANY marketplace endpoint
         self.client.force_authenticate(user=None)
         for url in (
