@@ -279,7 +279,7 @@ export function GlassModal({
           </div>
           <GlassButton variant="icon" type="button" aria-label="Close dialog" onClick={onClose}><X size={18} /></GlassButton>
         </div>
-        {children}
+        <div className="modal-body">{children}</div>
         <div className="modal-actions">
           <GlassButton type="button" variant="quiet" onClick={onClose} disabled={submitting}>Cancel</GlassButton>
           <GlassButton type="submit" disabled={submitting}>
