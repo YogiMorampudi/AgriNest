@@ -152,6 +152,7 @@ export default function MarketplaceHome() {
   const [deliveryLocation, setDeliveryLocation] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [orderNotes, setOrderNotes] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<"online_upi" | "pay_at_pickup">("online_upi");
   const [orderBusy, setOrderBusy] = useState(false);
   const [orderSuccess, setOrderSuccess] = useState("");
   const [orderError, setOrderError] = useState("");
@@ -336,6 +337,7 @@ export default function MarketplaceHome() {
             delivery_location: deliveryLocation.trim(),
             contact_phone: contactPhone.trim(),
             notes: orderNotes.trim(),
+            payment_method: paymentMethod,
           }),
         },
       );
@@ -370,6 +372,7 @@ export default function MarketplaceHome() {
     const data = new FormData(event.currentTarget);
     const deliv = String(data.get("delivery_location") ?? "").trim();
     const phone = String(data.get("contact_phone") ?? "").trim();
+    const method = String(data.get("payment_method") ?? "online_upi");
     try {
       for (const entry of cart) {
         await authRequest("/api/v1/marketplace/orders/", {
@@ -379,6 +382,7 @@ export default function MarketplaceHome() {
             quantity: String(entry.quantity),
             delivery_location: deliv,
             contact_phone: phone,
+            payment_method: method,
           }),
         });
       }
@@ -924,6 +928,16 @@ export default function MarketplaceHome() {
                   />
                 </label>
                 <label>
+                  Payment method
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value as "online_upi" | "pay_at_pickup")}
+                  >
+                    <option value="online_upi">Online / UPI (Google Pay, PhonePe, Paytm, QR)</option>
+                    <option value="pay_at_pickup">Pay at Pickup</option>
+                  </select>
+                </label>
+                <label>
                   Notes for seller (optional)
                   <textarea rows={2} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} maxLength={500} />
                 </label>
@@ -1002,6 +1016,13 @@ export default function MarketplaceHome() {
                         <input name="contact_phone" defaultValue={user.mobile_number ?? ""} required />
                       </label>
                     </div>
+                    <label>
+                      Payment method
+                      <select name="payment_method" defaultValue="online_upi">
+                        <option value="online_upi">Online / UPI (Google Pay, PhonePe, Paytm, QR)</option>
+                        <option value="pay_at_pickup">Pay at Pickup</option>
+                      </select>
+                    </label>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <strong>
                         Total: {currency.format(cart.reduce((s, c) => s + c.quantity * Number(c.listing.price_per_unit), 0))}

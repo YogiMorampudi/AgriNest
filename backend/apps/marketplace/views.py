@@ -1,3 +1,4 @@
+import json
 import math
 from decimal import Decimal
 
@@ -6,10 +7,12 @@ from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -26,14 +29,27 @@ from .models import (
     ProduceOrder,
     SavedListing,
 )
+from .payments import (
+    PaymentGatewayError,
+    amount_to_paise,
+    calculate_payment_amounts,
+    create_razorpay_order,
+    fetch_razorpay_payment,
+    get_advance_discount_percent,
+    get_razorpay_config,
+    verify_razorpay_signature,
+    verify_webhook_signature,
+)
 from .permissions import IsOrderParticipant, IsSellerOrReadOnly, IsSuperAdmin
 from .serializers import (
     ListingEnquirySerializer,
     ListingReportSerializer,
     MarketplaceNotificationSerializer,
     OrderStatusUpdateSerializer,
+    PaymentFailedSerializer,
     ProduceListingSerializer,
     ProduceOrderSerializer,
+    VerifyPaymentSerializer,
     _user_display_name,
 )
 
@@ -372,6 +388,11 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
             # Inventory is NOT deducted until the seller explicitly approves the order.
             unit_price = listing.price_per_unit
             total_price = (qty * unit_price).quantize(Decimal("0.01"))
+            payment_method = serializer.validated_data.get(
+                "payment_method",
+                ProduceOrder.PaymentMethod.ONLINE_UPI,
+            )
+            discount_amount, final_payable = calculate_payment_amounts(total_price, payment_method)
             order = ProduceOrder.objects.create(
                 listing=listing,
                 buyer=request.user,
@@ -379,6 +400,10 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                 quantity=qty,
                 unit_price=unit_price,
                 total_price=total_price,
+                discount_amount=discount_amount,
+                final_payable_amount=final_payable,
+                payment_method=payment_method,
+                payment_status=ProduceOrder.PaymentStatus.PENDING,
                 status=ProduceOrder.Status.PENDING,
                 inventory_deducted=False,
                 delivery_location=serializer.validated_data.get("delivery_location", ""),
@@ -582,6 +607,262 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
 
         order = self.get_queryset().get(pk=order.pk)
         return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"], url_path="create-payment")
+    def create_payment(self, request, pk=None):
+        order = self.get_object()
+        with transaction.atomic():
+            locked = ProduceOrder.objects.select_for_update().select_related("listing", "buyer", "buyer__account_profile").get(pk=order.pk)
+            if locked.buyer_id != request.user.pk:
+                return Response({"detail": "Only the buyer can initiate payment for this order."}, status=status.HTTP_403_FORBIDDEN)
+            if locked.payment_method == ProduceOrder.PaymentMethod.PAY_AT_PICKUP:
+                return Response({"detail": "This order is marked as Pay at Pickup."}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.payment_status == ProduceOrder.PaymentStatus.PAID:
+                return Response({"detail": "This order has already been paid."}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.status in (ProduceOrder.Status.REJECTED, ProduceOrder.Status.CANCELLED):
+                return Response({"detail": "Cannot pay for a rejected or cancelled order."}, status=status.HTTP_400_BAD_REQUEST)
+
+            discount_amount, final_payable = calculate_payment_amounts(locked.total_price, locked.payment_method)
+            if locked.final_payable_amount != final_payable or locked.discount_amount != discount_amount:
+                locked.discount_amount = discount_amount
+                locked.final_payable_amount = final_payable
+                locked.save(update_fields=("discount_amount", "final_payable_amount", "updated_at"))
+
+            key_id, key_secret, _ = get_razorpay_config()
+            if not key_id or not key_secret:
+                return Response(
+                    {
+                        "detail": (
+                            "Razorpay payment gateway is not configured yet. "
+                            "Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET on the server."
+                        )
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+            razorpay_order_id = locked.razorpay_order_id
+            if not razorpay_order_id:
+                try:
+                    rz_order = create_razorpay_order(
+                        amount_inr=final_payable,
+                        receipt=f"an_{str(locked.id).replace('-', '')[:24]}",
+                        notes={
+                            "agrinest_order_id": str(locked.id),
+                            "listing_title": locked.listing.title[:80],
+                        },
+                    )
+                except PaymentGatewayError as exc:
+                    return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+                razorpay_order_id = str(rz_order.get("id") or "")
+                if not razorpay_order_id:
+                    return Response({"detail": "Payment gateway returned an invalid order."}, status=status.HTTP_502_BAD_GATEWAY)
+                locked.razorpay_order_id = razorpay_order_id
+                locked.payment_failure_reason = ""
+                locked.save(update_fields=("razorpay_order_id", "payment_failure_reason", "updated_at"))
+
+        return Response({
+            "key_id": key_id,
+            "razorpay_order_id": razorpay_order_id,
+            "amount_paise": amount_to_paise(final_payable),
+            "currency": "INR",
+            "amount": str(locked.total_price),
+            "discount_percent": str(get_advance_discount_percent()),
+            "discount_amount": str(discount_amount),
+            "final_payable_amount": str(final_payable),
+            "order_id": str(locked.id),
+            "listing_title": locked.listing.title,
+            "buyer_name": _user_display_name(locked.buyer),
+            "buyer_email": locked.buyer.email,
+            "contact_phone": locked.contact_phone or getattr(getattr(locked.buyer, "account_profile", None), "mobile_number", ""),
+        })
+
+    @action(detail=True, methods=["post"], url_path="verify-payment")
+    def verify_payment(self, request, pk=None):
+        order = self.get_object()
+        serializer = VerifyPaymentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rz_order_id = serializer.validated_data["razorpay_order_id"].strip()
+        rz_payment_id = serializer.validated_data["razorpay_payment_id"].strip()
+        rz_signature = serializer.validated_data["razorpay_signature"].strip()
+
+        with transaction.atomic():
+            locked = ProduceOrder.objects.select_for_update().select_related("listing", "buyer", "seller").get(pk=order.pk)
+            if locked.buyer_id != request.user.pk:
+                return Response({"detail": "Only the buyer can verify payment for this order."}, status=status.HTTP_403_FORBIDDEN)
+            if locked.payment_status == ProduceOrder.PaymentStatus.PAID:
+                return Response({"detail": "This order has already been paid."}, status=status.HTTP_400_BAD_REQUEST)
+            if not locked.razorpay_order_id or rz_order_id != locked.razorpay_order_id:
+                return Response({"detail": "Payment order ID mismatch."}, status=status.HTTP_400_BAD_REQUEST)
+            if not verify_razorpay_signature(rz_order_id, rz_payment_id, rz_signature):
+                locked.payment_status = ProduceOrder.PaymentStatus.FAILED
+                locked.payment_failure_reason = "Payment signature verification failed."
+                locked.save(update_fields=("payment_status", "payment_failure_reason", "updated_at"))
+                return Response({"detail": "Payment signature verification failed."}, status=status.HTTP_400_BAD_REQUEST)
+
+            try:
+                payment_data = fetch_razorpay_payment(rz_payment_id)
+            except PaymentGatewayError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+            expected_paise = amount_to_paise(locked.final_payable_amount or locked.total_price)
+            if (
+                payment_data.get("order_id") != locked.razorpay_order_id
+                or payment_data.get("currency") != "INR"
+                or int(payment_data.get("amount") or 0) != expected_paise
+                or payment_data.get("status") not in ("captured", "authorized")
+            ):
+                locked.payment_status = ProduceOrder.PaymentStatus.FAILED
+                locked.payment_failure_reason = "Razorpay payment verification failed."
+                locked.save(update_fields=("payment_status", "payment_failure_reason", "updated_at"))
+                return Response({"detail": "Payment could not be verified with Razorpay."}, status=status.HTTP_400_BAD_REQUEST)
+
+            locked.payment_status = ProduceOrder.PaymentStatus.PAID
+            locked.razorpay_payment_id = rz_payment_id
+            locked.razorpay_signature = rz_signature
+            locked.payment_failure_reason = ""
+            locked.paid_at = timezone.now()
+            locked.save(
+                update_fields=(
+                    "payment_status",
+                    "razorpay_payment_id",
+                    "razorpay_signature",
+                    "payment_failure_reason",
+                    "paid_at",
+                    "updated_at",
+                )
+            )
+            OrderStatusHistory.objects.create(
+                order=locked,
+                from_status=locked.status,
+                to_status=locked.status,
+                changed_by=request.user,
+                note=f"Online/UPI payment verified ({rz_payment_id}) — ₹{locked.final_payable_amount}.",
+            )
+            MarketplaceNotification.objects.create(
+                recipient=locked.seller,
+                order=locked,
+                notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                title="Payment received",
+                message=f"Buyer paid ₹{locked.final_payable_amount} via Online/UPI for {locked.listing.title}.",
+            )
+            MarketplaceNotification.objects.create(
+                recipient=locked.buyer,
+                order=locked,
+                notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                title="Payment successful",
+                message=f"Your payment of ₹{locked.final_payable_amount} for {locked.listing.title} is verified and marked Paid.",
+            )
+
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"], url_path="payment-failed")
+    def payment_failed(self, request, pk=None):
+        order = self.get_object()
+        serializer = PaymentFailedSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reason = (serializer.validated_data.get("reason") or "Payment failed.").strip()[:300]
+        with transaction.atomic():
+            locked = ProduceOrder.objects.select_for_update().get(pk=order.pk)
+            if locked.buyer_id != request.user.pk:
+                return Response({"detail": "Only the buyer can update payment status for this order."}, status=status.HTTP_403_FORBIDDEN)
+            if locked.payment_status == ProduceOrder.PaymentStatus.PAID:
+                return Response({"detail": "This order is already paid."}, status=status.HTTP_400_BAD_REQUEST)
+            locked.payment_status = ProduceOrder.PaymentStatus.FAILED
+            locked.payment_failure_reason = reason
+            locked.save(update_fields=("payment_status", "payment_failure_reason", "updated_at"))
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"], url_path="confirm-pickup-payment")
+    def confirm_pickup_payment(self, request, pk=None):
+        order = self.get_object()
+        with transaction.atomic():
+            locked = ProduceOrder.objects.select_for_update().select_related("listing", "buyer").get(pk=order.pk)
+            if locked.seller_id != request.user.pk and not request.user.is_superuser:
+                return Response({"detail": "Only the seller can confirm Pay at Pickup payment receipt."}, status=status.HTTP_403_FORBIDDEN)
+            if locked.payment_method != ProduceOrder.PaymentMethod.PAY_AT_PICKUP:
+                return Response({"detail": "This action is only for Pay at Pickup orders."}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.status in (
+                ProduceOrder.Status.PENDING,
+                ProduceOrder.Status.REJECTED,
+                ProduceOrder.Status.CANCELLED,
+            ):
+                return Response({"detail": "Accept the order before confirming pickup payment."}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.payment_status == ProduceOrder.PaymentStatus.PAID:
+                return Response({"detail": "Payment for this order is already confirmed as Paid."}, status=status.HTTP_400_BAD_REQUEST)
+
+            locked.payment_status = ProduceOrder.PaymentStatus.PAID
+            locked.paid_at = timezone.now()
+            locked.payment_confirmed_by = request.user
+            locked.payment_failure_reason = ""
+            locked.save(update_fields=("payment_status", "paid_at", "payment_confirmed_by", "payment_failure_reason", "updated_at"))
+            OrderStatusHistory.objects.create(
+                order=locked,
+                from_status=locked.status,
+                to_status=locked.status,
+                changed_by=request.user,
+                note=f"Pay at Pickup payment confirmed received (₹{locked.final_payable_amount or locked.total_price}).",
+            )
+            MarketplaceNotification.objects.create(
+                recipient=locked.buyer,
+                order=locked,
+                notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                title="Payment confirmed",
+                message=f"Seller confirmed your Pay at Pickup payment of ₹{locked.final_payable_amount or locked.total_price} for {locked.listing.title}.",
+            )
+
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(order).data)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class RazorpayWebhookView(APIView):
+    permission_classes = (AllowAny,)
+    authentication_classes = ()
+
+    def post(self, request):
+        _, _, webhook_secret = get_razorpay_config()
+        if not webhook_secret:
+            return Response({"detail": "Webhook secret not configured."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        signature = request.META.get("HTTP_X_RAZORPAY_SIGNATURE", "")
+        if not verify_webhook_signature(request.body, signature):
+            return Response({"detail": "Invalid webhook signature."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            event_payload = json.loads(request.body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return Response({"detail": "Invalid JSON payload."}, status=status.HTTP_400_BAD_REQUEST)
+        event_type = event_payload.get("event")
+        entity = ((event_payload.get("payload") or {}).get("payment") or {}).get("entity") or {}
+        rz_order_id = entity.get("order_id") or ""
+        rz_payment_id = entity.get("id") or ""
+        if not rz_order_id:
+            return Response({"status": "ignored"})
+
+        with transaction.atomic():
+            order = ProduceOrder.objects.select_for_update().select_related("listing").filter(razorpay_order_id=rz_order_id).first()
+            if not order:
+                return Response({"status": "ignored"})
+            expected_paise = amount_to_paise(order.final_payable_amount or order.total_price)
+            if event_type == "payment.captured" and order.payment_status != ProduceOrder.PaymentStatus.PAID:
+                if entity.get("currency") == "INR" and int(entity.get("amount") or 0) == expected_paise:
+                    order.payment_status = ProduceOrder.PaymentStatus.PAID
+                    order.razorpay_payment_id = rz_payment_id
+                    order.payment_failure_reason = ""
+                    order.paid_at = timezone.now()
+                    order.save(update_fields=("payment_status", "razorpay_payment_id", "payment_failure_reason", "paid_at", "updated_at"))
+                    MarketplaceNotification.objects.create(
+                        recipient=order.buyer,
+                        order=order,
+                        notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                        title="Payment successful",
+                        message=f"Your payment of ₹{order.final_payable_amount or order.total_price} for {order.listing.title} is confirmed.",
+                    )
+            elif event_type == "payment.failed" and order.payment_status != ProduceOrder.PaymentStatus.PAID:
+                order.payment_status = ProduceOrder.PaymentStatus.FAILED
+                order.payment_failure_reason = str(entity.get("error_description") or "Payment failed.")[:300]
+                order.save(update_fields=("payment_status", "payment_failure_reason", "updated_at"))
+        return Response({"status": "ok"})
 
 
 class MarketplaceNotificationViewSet(viewsets.ReadOnlyModelViewSet):

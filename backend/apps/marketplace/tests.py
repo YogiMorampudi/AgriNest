@@ -1,6 +1,9 @@
 from datetime import timedelta
+import hashlib
+import hmac
 import tempfile
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -580,3 +583,118 @@ class MarketplaceFlowTests(APITestCase):
             empty_res = self.client.get(f"/api/v1/marketplace/listings/?{empty_query}")
             self.assertEqual(empty_res.status_code, 200)
             self.assertEqual(empty_res.data["count"], 0)
+
+    @override_settings(
+        RAZORPAY_KEY_ID="rzp_test_key123",
+        RAZORPAY_KEY_SECRET="rzp_test_secret456",
+        ADVANCE_PAYMENT_DISCOUNT_PERCENT="5",
+    )
+    def test_online_upi_razorpay_and_pay_at_pickup_flows(self):
+        self.client.force_authenticate(user=self.seller)
+        listing_res = self._create_listing(quantity_available="50.00", price_per_unit="100.00", min_order_quantity="1.00")
+        self.assertEqual(listing_res.status_code, 201)
+        listing_id = listing_res.data["id"]
+
+        # 1) Online / UPI flow with 5% advance-payment discount
+        self.client.force_authenticate(user=self.buyer)
+        upi_order = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {"listing": listing_id, "quantity": "10.00", "payment_method": "online_upi"},
+            format="json",
+        )
+        self.assertEqual(upi_order.status_code, 201)
+        self.assertEqual(upi_order.data["total_price"], "1000.00")
+        self.assertEqual(upi_order.data["discount_amount"], "50.00")
+        self.assertEqual(upi_order.data["final_payable_amount"], "950.00")
+        self.assertEqual(upi_order.data["payment_status"], ProduceOrder.PaymentStatus.PENDING)
+        order_id = upi_order.data["id"]
+
+        # Create Razorpay order (mocked external gateway call)
+        with patch("apps.marketplace.views.create_razorpay_order", return_value={"id": "order_Test123"}):
+            init = self.client.post(f"/api/v1/marketplace/orders/{order_id}/create-payment/")
+        self.assertEqual(init.status_code, 200)
+        self.assertEqual(init.data["razorpay_order_id"], "order_Test123")
+        self.assertEqual(init.data["amount_paise"], 95000)
+
+        # Invalid signature MUST NOT mark Paid
+        bad_verify = self.client.post(
+            f"/api/v1/marketplace/orders/{order_id}/verify-payment/",
+            {
+                "razorpay_order_id": "order_Test123",
+                "razorpay_payment_id": "pay_Test999",
+                "razorpay_signature": "bad_sig",
+            },
+            format="json",
+        )
+        self.assertEqual(bad_verify.status_code, 400)
+        self.assertEqual(ProduceOrder.objects.get(pk=order_id).payment_status, ProduceOrder.PaymentStatus.FAILED)
+
+        # Valid HMAC signature + Razorpay server verification -> Paid (order status stays Pending!)
+        valid_sig = hmac.new(
+            b"rzp_test_secret456",
+            b"order_Test123|pay_Test999",
+            hashlib.sha256,
+        ).hexdigest()
+        with patch(
+            "apps.marketplace.views.fetch_razorpay_payment",
+            return_value={
+                "id": "pay_Test999",
+                "order_id": "order_Test123",
+                "amount": 95000,
+                "currency": "INR",
+                "status": "captured",
+            },
+        ):
+            good_verify = self.client.post(
+                f"/api/v1/marketplace/orders/{order_id}/verify-payment/",
+                {
+                    "razorpay_order_id": "order_Test123",
+                    "razorpay_payment_id": "pay_Test999",
+                    "razorpay_signature": valid_sig,
+                },
+                format="json",
+            )
+        self.assertEqual(good_verify.status_code, 200)
+        self.assertEqual(good_verify.data["payment_status"], ProduceOrder.PaymentStatus.PAID)
+        self.assertEqual(good_verify.data["status"], ProduceOrder.Status.PENDING)
+        self.assertIsNotNone(good_verify.data["paid_at"])
+
+        # Duplicate payment blocked
+        self.assertEqual(self.client.post(f"/api/v1/marketplace/orders/{order_id}/create-payment/").status_code, 400)
+
+        # 2) Pay at Pickup flow (no advance discount)
+        pickup_order = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {"listing": listing_id, "quantity": "5.00", "payment_method": "pay_at_pickup"},
+            format="json",
+        )
+        self.assertEqual(pickup_order.status_code, 201)
+        self.assertEqual(pickup_order.data["discount_amount"], "0.00")
+        self.assertEqual(pickup_order.data["final_payable_amount"], "500.00")
+        pickup_id = pickup_order.data["id"]
+
+        # Cannot trigger online Razorpay checkout on Pay at Pickup order
+        self.assertEqual(self.client.post(f"/api/v1/marketplace/orders/{pickup_id}/create-payment/").status_code, 400)
+
+        # Buyer cannot confirm pickup payment
+        self.assertEqual(self.client.post(f"/api/v1/marketplace/orders/{pickup_id}/confirm-pickup-payment/").status_code, 403)
+
+        # Seller must accept order before confirming pickup payment
+        self.client.force_authenticate(user=self.seller)
+        self.assertEqual(self.client.post(f"/api/v1/marketplace/orders/{pickup_id}/confirm-pickup-payment/").status_code, 400)
+
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/marketplace/orders/{pickup_id}/",
+                {"status": ProduceOrder.Status.ACCEPTED},
+                format="json",
+            ).status_code,
+            200,
+        )
+        confirmed = self.client.post(f"/api/v1/marketplace/orders/{pickup_id}/confirm-pickup-payment/")
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.data["payment_status"], ProduceOrder.PaymentStatus.PAID)
+        self.assertEqual(confirmed.data["status"], ProduceOrder.Status.ACCEPTED)
+
+        # Duplicate confirmation blocked
+        self.assertEqual(self.client.post(f"/api/v1/marketplace/orders/{pickup_id}/confirm-pickup-payment/").status_code, 400)

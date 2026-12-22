@@ -173,6 +173,8 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
     seller_email = serializers.EmailField(source="seller.email", read_only=True)
     seller_phone = serializers.SerializerMethodField()
     status_label = serializers.CharField(source="get_status_display", read_only=True)
+    payment_method_label = serializers.CharField(source="get_payment_method_display", read_only=True)
+    payment_status_label = serializers.CharField(source="get_payment_status_display", read_only=True)
     user_role = serializers.SerializerMethodField()
     allowed_next_statuses = serializers.SerializerMethodField()
     status_history = OrderStatusHistorySerializer(many=True, read_only=True)
@@ -197,6 +199,16 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "quantity",
             "unit_price",
             "total_price",
+            "discount_amount",
+            "final_payable_amount",
+            "payment_method",
+            "payment_method_label",
+            "payment_status",
+            "payment_status_label",
+            "razorpay_order_id",
+            "razorpay_payment_id",
+            "payment_failure_reason",
+            "paid_at",
             "status",
             "status_label",
             "inventory_deducted",
@@ -233,6 +245,15 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "user_role",
             "unit_price",
             "total_price",
+            "discount_amount",
+            "final_payable_amount",
+            "payment_method_label",
+            "payment_status",
+            "payment_status_label",
+            "razorpay_order_id",
+            "razorpay_payment_id",
+            "payment_failure_reason",
+            "paid_at",
             "status",
             "status_label",
             "inventory_deducted",
@@ -294,6 +315,16 @@ class OrderStatusUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=ProduceOrder.Status.choices)
     rejection_reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
     note = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+
+
+class VerifyPaymentSerializer(serializers.Serializer):
+    razorpay_order_id = serializers.CharField(max_length=64)
+    razorpay_payment_id = serializers.CharField(max_length=64)
+    razorpay_signature = serializers.CharField(max_length=128)
+
+
+class PaymentFailedSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=300, required=False, allow_blank=True, default="Payment was cancelled or failed.")
 
 
 class MarketplaceNotificationSerializer(serializers.ModelSerializer):

@@ -57,6 +57,7 @@ function ListingDetailContent() {
   const [deliveryLocation, setDeliveryLocation] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [orderNotes, setOrderNotes] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<"online_upi" | "pay_at_pickup">("online_upi");
   const [orderBusy, setOrderBusy] = useState(false);
   const [orderMsg, setOrderMsg] = useState("");
   const [orderErr, setOrderErr] = useState("");
@@ -146,6 +147,7 @@ function ListingDetailContent() {
           delivery_location: deliveryLocation.trim(),
           contact_phone: (contactPhone || user?.mobile_number || "").trim(),
           notes: orderNotes.trim(),
+          payment_method: paymentMethod,
         }),
       });
       setOrderMsg(
@@ -299,6 +301,16 @@ function ListingDetailContent() {
                   <label>
                     Delivery / pickup location
                     <input type="text" value={deliveryLocation} onChange={(e) => setDeliveryLocation(e.target.value)} required />
+                  </label>
+                  <label>
+                    Payment method
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) => setPaymentMethod(e.target.value as "online_upi" | "pay_at_pickup")}
+                    >
+                      <option value="online_upi">Online / UPI (Google Pay, PhonePe, Paytm, QR)</option>
+                      <option value="pay_at_pickup">Pay at Pickup</option>
+                    </select>
                   </label>
                   <label>
                     Notes

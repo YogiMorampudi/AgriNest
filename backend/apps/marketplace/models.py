@@ -131,6 +131,16 @@ class ProduceOrder(models.Model):
         DELIVERED = "delivered", "Delivered"
         CANCELLED = "cancelled", "Cancelled"
 
+    class PaymentMethod(models.TextChoices):
+        ONLINE_UPI = "online_upi", "Online / UPI"
+        PAY_AT_PICKUP = "pay_at_pickup", "Pay at Pickup"
+
+    class PaymentStatus(models.TextChoices):
+        PENDING = "pending", "Payment Pending"
+        PAID = "paid", "Paid"
+        FAILED = "failed", "Failed"
+        REFUNDED = "refunded", "Refunded"
+
     ALLOWED_TRANSITIONS = {
         Status.PENDING: {Status.ACCEPTED, Status.REJECTED, Status.CANCELLED},
         Status.ACCEPTED: {Status.PROCESSING, Status.READY, Status.CANCELLED},
@@ -188,6 +198,40 @@ class ProduceOrder(models.Model):
         choices=Status.choices,
         default=Status.PENDING,
         db_index=True,
+    )
+    payment_method = models.CharField(
+        max_length=20,
+        choices=PaymentMethod.choices,
+        default=PaymentMethod.ONLINE_UPI,
+        db_index=True,
+    )
+    payment_status = models.CharField(
+        max_length=16,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.PENDING,
+        db_index=True,
+    )
+    discount_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    final_payable_amount = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    razorpay_order_id = models.CharField(max_length=64, blank=True, db_index=True)
+    razorpay_payment_id = models.CharField(max_length=64, blank=True)
+    razorpay_signature = models.CharField(max_length=128, blank=True)
+    payment_failure_reason = models.CharField(max_length=300, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    payment_confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="confirmed_order_payments",
     )
     inventory_deducted = models.BooleanField(default=False)
     rejection_reason = models.TextField(max_length=500, blank=True)

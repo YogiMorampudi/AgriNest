@@ -302,6 +302,20 @@
 .order-status-accepted, .order-status-delivered { color: #19613a; background: rgba(56, 168, 102, 0.18); }
 .order-status-processing, .order-status-ready, .order-status-shipped { color: #1c537d; background: rgba(66, 153, 225, 0.18); }
 .order-status-rejected, .order-status-cancelled { color: #9c2b23; background: rgba(220, 76, 62, 0.16); }
+.payment-badge-pending { color: #8c5c12; background: rgba(245, 186, 86, 0.22); }
+.payment-badge-paid { color: #19613a; background: rgba(56, 168, 102, 0.18); }
+.payment-badge-failed { color: #9c2b23; background: rgba(220, 76, 62, 0.16); }
+.payment-badge-refunded { color: #1c537d; background: rgba(66, 153, 225, 0.18); }
+.theme-dark .payment-badge-pending { color: #f6cd86; background: rgba(245, 186, 86, 0.2); }
+.theme-dark .payment-badge-paid { color: #94e2af; background: rgba(56, 168, 102, 0.22); }
+.theme-dark .payment-badge-failed { color: #f5a09a; background: rgba(220, 76, 62, 0.2); }
+.theme-dark .payment-badge-refunded { color: #9bd0f7; background: rgba(66, 153, 225, 0.2); }
+.order-payment-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.payment-summary-box { display: grid; gap: 8px; padding: 14px; border-radius: 14px; border: 1px solid var(--glass-border); background: color-mix(in srgb, var(--surface) 78%, transparent); margin-bottom: 12px; font-size: 13px; }
+.payment-summary-line { display: flex; justify-content: space-between; gap: 12px; color: var(--text-secondary); }
+.payment-summary-line.is-total { padding-top: 8px; border-top: 1px solid var(--glass-border); font-size: 15px; color: var(--text-primary); }
+.upi-apps-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.upi-app-pill { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 650; border: 1px solid var(--glass-border); background: color-mix(in srgb, var(--green-pale) 65%, var(--surface)); color: var(--text-primary); }
 .theme-dark .order-status-pending { color: #f6cd86; background: rgba(245, 186, 86, 0.2); }
 .theme-dark .order-status-accepted, .theme-dark .order-status-delivered { color: #94e2af; background: rgba(56, 168, 102, 0.22); }
 .theme-dark .order-status-processing, .theme-dark .order-status-ready, .theme-dark .order-status-shipped { color: #9bd0f7; background: rgba(66, 153, 225, 0.2); }

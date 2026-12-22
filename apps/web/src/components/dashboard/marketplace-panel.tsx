@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   AlertCircle,
+  CheckCircle2,
+  CreditCard,
   LoaderCircle,
   LocateFixed,
   MapPin,
@@ -11,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   ShoppingBag,
+  Smartphone,
   Store,
   Trash2,
 } from "lucide-react";
@@ -55,6 +58,16 @@ interface OrderRecord {
   quantity: string;
   unit_price: string;
   total_price: string;
+  discount_amount?: string;
+  final_payable_amount?: string;
+  payment_method?: "online_upi" | "pay_at_pickup";
+  payment_method_label?: string;
+  payment_status?: "pending" | "paid" | "failed" | "refunded";
+  payment_status_label?: string;
+  razorpay_order_id?: string;
+  razorpay_payment_id?: string;
+  payment_failure_reason?: string;
+  paid_at?: string | null;
   status: OrderStatus;
   status_label: string;
   rejection_reason?: string;
@@ -66,6 +79,73 @@ interface OrderRecord {
   status_history?: OrderStatusHistoryItem[];
   created_at: string;
   updated_at?: string;
+}
+
+interface RazorpayCheckoutInit {
+  key_id: string;
+  razorpay_order_id: string;
+  amount_paise: number;
+  currency: string;
+  amount: string;
+  discount_percent: string;
+  discount_amount: string;
+  final_payable_amount: string;
+  order_id: string;
+  listing_title: string;
+  buyer_name: string;
+  buyer_email: string;
+  contact_phone: string;
+}
+
+interface RazorpaySuccessResponse {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayFailureResponse {
+  error?: { description?: string; reason?: string };
+}
+
+interface RazorpayInstance {
+  open: () => void;
+  on: (event: string, cb: (resp: RazorpayFailureResponse) => void) => void;
+}
+
+type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayInstance;
+
+function loadRazorpayScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (typeof window === "undefined") {
+      resolve(false);
+      return;
+    }
+    if ((window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay) {
+      resolve(true);
+      return;
+    }
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener("load", () => resolve(true));
+      existing.addEventListener("error", () => resolve(false));
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
+function isMobileDevice() {
+  return typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+function payableAmount(order: OrderRecord) {
+  const val = Number(order.final_payable_amount);
+  return Number.isFinite(val) && val > 0 ? val : Number(order.total_price);
 }
 
 function formatDateTime(value: string) {
@@ -125,6 +205,9 @@ export default function MarketplacePanel({
   const [rejectionReason, setRejectionReason] = useState("");
   const [rejectError, setRejectError] = useState("");
   const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
+  const [payOrder, setPayOrder] = useState<OrderRecord | null>(null);
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState("");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -304,6 +387,132 @@ export default function MarketplacePanel({
     await updateOrderStatus(rejectOrder.id, "rejected", { rejection_reason: reason });
   }
 
+  async function confirmPickupPayment(orderId: string) {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await authRequest<OrderRecord>(`/api/v1/marketplace/orders/${orderId}/confirm-pickup-payment/`, {
+        method: "POST",
+      });
+      setNotice("Pay at Pickup payment confirmed as Paid. Buyer has been notified.");
+      await loadAll();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not confirm payment received.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function startRazorpayPayment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!payOrder) return;
+    setPayBusy(true);
+    setPayError("");
+    setError("");
+    setNotice("");
+    const currentOrderId = payOrder.id;
+    try {
+      const scriptLoaded = await loadRazorpayScript();
+      if (!scriptLoaded) {
+        setPayError("Could not load Razorpay checkout. Check your internet connection and try again.");
+        setPayBusy(false);
+        return;
+      }
+      const init = await authRequest<RazorpayCheckoutInit>(
+        `/api/v1/marketplace/orders/${currentOrderId}/create-payment/`,
+        { method: "POST" },
+      );
+      const RazorpayCtor = (window as unknown as { Razorpay?: RazorpayConstructor }).Razorpay;
+      if (!RazorpayCtor) {
+        setPayError("Razorpay checkout is unavailable right now.");
+        setPayBusy(false);
+        return;
+      }
+      const mobile = isMobileDevice();
+      const rzp = new RazorpayCtor({
+        key: init.key_id,
+        amount: init.amount_paise,
+        currency: init.currency,
+        name: "AgriNest",
+        description: `${init.listing_title} order`,
+        order_id: init.razorpay_order_id,
+        prefill: {
+          name: init.buyer_name,
+          email: init.buyer_email,
+          contact: init.contact_phone,
+        },
+        method: {
+          upi: true,
+          card: true,
+          netbanking: true,
+          wallet: true,
+        },
+        config: {
+          display: {
+            blocks: {
+              upi: {
+                name: mobile ? "Pay via UPI App (GPay, PhonePe, Paytm)" : "Pay via UPI QR or UPI ID",
+                instruments: [{ method: "upi", flows: mobile ? ["intent", "collect", "qr"] : ["qr", "collect"] }],
+              },
+            },
+            sequence: ["block.upi"],
+            preferences: { show_default_blocks: true },
+          },
+        },
+        theme: { color: "#1f6b41" },
+        modal: {
+          ondismiss: () => {
+            setPayBusy(false);
+          },
+        },
+        handler: (response: RazorpaySuccessResponse) => {
+          void (async () => {
+            try {
+              await authRequest<OrderRecord>(
+                `/api/v1/marketplace/orders/${currentOrderId}/verify-payment/`,
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
+                  }),
+                },
+              );
+              setPayOrder(null);
+              setNotice("Payment verified securely and marked as Paid!");
+              await loadAll();
+            } catch (verifyErr) {
+              setPayError(
+                verifyErr instanceof Error
+                  ? verifyErr.message
+                  : "Payment could not be verified. Contact support if money was debited.",
+              );
+              await loadAll();
+            } finally {
+              setPayBusy(false);
+            }
+          })();
+        },
+      });
+      rzp.on("payment.failed", (resp: RazorpayFailureResponse) => {
+        const failReason = resp?.error?.description || resp?.error?.reason || "Payment failed or was cancelled.";
+        void authRequest(`/api/v1/marketplace/orders/${currentOrderId}/payment-failed/`, {
+          method: "POST",
+          body: JSON.stringify({ reason: failReason }),
+        }).catch(() => {});
+        setPayError(`Payment failed: ${failReason}`);
+        setPayBusy(false);
+        void loadAll();
+      });
+      rzp.open();
+    } catch (reason) {
+      setPayError(reason instanceof Error ? reason.message : "Could not start payment checkout.");
+      setPayBusy(false);
+    }
+  }
+
   function toggleHistory(orderId: string) {
     setExpandedHistory((prev) => ({ ...prev, [orderId]: !prev[orderId] }));
   }
@@ -476,6 +685,29 @@ export default function MarketplacePanel({
                     </GlassButton>
                   )}
                 </div>
+                <div className="order-payment-row">
+                  <span className="record-badge record-badge-muted">
+                    {order.payment_method === "pay_at_pickup" ? "Pay at Pickup" : "Online / UPI"}
+                  </span>
+                  <span className={`record-badge payment-badge-${order.payment_status ?? "pending"}`}>
+                    {order.payment_status_label ?? "Payment Pending"}
+                  </span>
+                  {Number(order.discount_amount ?? 0) > 0 && (
+                    <span className="record-badge">
+                      Discount: -{currency.format(Number(order.discount_amount))}
+                    </span>
+                  )}
+                  <span style={{ fontSize: 12 }}>
+                    Final payable: <strong>{currency.format(payableAmount(order))}</strong>
+                  </span>
+                  {order.payment_method === "pay_at_pickup"
+                    && order.payment_status !== "paid"
+                    && !["pending", "rejected", "cancelled"].includes(order.status) && (
+                      <GlassButton onClick={() => void confirmPickupPayment(order.id)} disabled={saving}>
+                        <CheckCircle2 size={14} /> Confirm Payment Received
+                      </GlassButton>
+                    )}
+                </div>
                 {order.notes && <p className="order-note-inline">Buyer note: {order.notes}</p>}
                 {order.status === "rejected" && order.rejection_reason && (
                   <div className="order-rejection-box">
@@ -518,6 +750,52 @@ export default function MarketplacePanel({
                   </GlassButton>
                 )}
               </div>
+              <div className="order-payment-row">
+                <span className="record-badge record-badge-muted">
+                  {order.payment_method === "pay_at_pickup" ? "Pay at Pickup" : "Online / UPI"}
+                </span>
+                <span className={`record-badge payment-badge-${order.payment_status ?? "pending"}`}>
+                  {order.payment_status_label ?? "Payment Pending"}
+                </span>
+                {Number(order.discount_amount ?? 0) > 0 && (
+                  <span className="record-badge">
+                    Discount: -{currency.format(Number(order.discount_amount))}
+                  </span>
+                )}
+                <span style={{ fontSize: 12 }}>
+                  Payable: <strong>{currency.format(payableAmount(order))}</strong>
+                </span>
+                {order.payment_method === "pay_at_pickup" ? (
+                  order.payment_status !== "paid" && !["rejected", "cancelled"].includes(order.status) && (
+                    <span className="record-badge record-badge-muted">Pay at Pickup</span>
+                  )
+                ) : (
+                  order.payment_status !== "paid"
+                  && !["rejected", "cancelled"].includes(order.status) && (
+                    <GlassButton
+                      onClick={() => {
+                        setPayOrder(order);
+                        setPayError("");
+                      }}
+                      disabled={saving || payBusy}
+                    >
+                      <CreditCard size={14} />
+                      {order.payment_status === "failed" ? "Retry Payment" : "Pay Now"}
+                    </GlassButton>
+                  )
+                )}
+              </div>
+              {order.payment_status === "paid" && order.paid_at && (
+                <p className="order-note-inline">
+                  Paid on {formatDateTime(order.paid_at)}
+                  {order.razorpay_payment_id ? ` · Ref: ${order.razorpay_payment_id}` : ""}
+                </p>
+              )}
+              {order.payment_status === "failed" && order.payment_failure_reason && (
+                <div className="order-rejection-box">
+                  <strong>Payment failed:</strong> {order.payment_failure_reason}
+                </div>
+              )}
               {order.status === "pending" && (
                 <p className="order-note-inline">Awaiting seller approval. Your order is confirmed only after seller acceptance.</p>
               )}
@@ -537,6 +815,54 @@ export default function MarketplacePanel({
           <p>Browse nearby fresh produce on the AgriNest Marketplace to send your first order request.</p>
         </div>
       )}
+
+      <GlassModal
+        open={Boolean(payOrder)}
+        title="Complete UPI / Online payment"
+        eyebrow="SECURE RAZORPAY CHECKOUT"
+        onClose={() => { if (!payBusy) { setPayOrder(null); setPayError(""); } }}
+        onSubmit={startRazorpayPayment}
+        submitLabel={payOrder ? `Pay ${currency.format(payableAmount(payOrder))} with Razorpay` : "Pay Now"}
+        submitting={payBusy}
+      >
+        {payError && <p className="farms-error modal-farm-error" role="alert"><AlertCircle size={15} />{payError}</p>}
+        {payOrder && (
+          <>
+            <div className="payment-summary-box">
+              <div className="payment-summary-line">
+                <span>Order item</span>
+                <strong>{payOrder.listing_title} ({payOrder.quantity} {payOrder.listing_unit})</strong>
+              </div>
+              <div className="payment-summary-line">
+                <span>Order amount</span>
+                <span>{currency.format(Number(payOrder.total_price))}</span>
+              </div>
+              <div className="payment-summary-line">
+                <span>Advance-payment discount</span>
+                <span>
+                  {Number(payOrder.discount_amount ?? 0) > 0
+                    ? `-${currency.format(Number(payOrder.discount_amount))}`
+                    : "Not applicable (₹0.00)"}
+                </span>
+              </div>
+              <div className="payment-summary-line is-total">
+                <strong>Final payable amount</strong>
+                <strong>{currency.format(payableAmount(payOrder))}</strong>
+              </div>
+            </div>
+            <div className="upi-apps-strip" aria-label="Supported UPI apps">
+              <span className="upi-app-pill">Google Pay</span>
+              <span className="upi-app-pill">PhonePe</span>
+              <span className="upi-app-pill">Paytm</span>
+              <span className="upi-app-pill">BHIM &amp; other UPI apps</span>
+            </div>
+            <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}>
+              <Smartphone size={14} />
+              On mobile, choose your UPI app directly; on desktop, scan the UPI QR code or enter your UPI ID. Payment is verified securely by the server before marking Paid.
+            </p>
+          </>
+        )}
+      </GlassModal>
 
       <GlassModal
         open={Boolean(rejectOrder)}
