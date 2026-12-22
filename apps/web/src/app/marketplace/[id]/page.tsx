@@ -1,7 +1,8 @@
 "use client";
 
-import { use, useCallback, useEffect, useState, type FormEvent } from "react";
+import { Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import {
   AlertCircle,
   ArrowLeft,
@@ -48,8 +49,8 @@ function photoUrl(id: string) {
   return `${apiBase}/api/v1/marketplace/listings/${id}/photo/`;
 }
 
-export default function ListingDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params);
+function ListingDetailContent() {
+  const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
   const [item, setItem] = useState<ListingRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -339,5 +340,13 @@ export default function ListingDetailPage({ params }: { params: Promise<{ id: st
         </div>
       )}
     </main>
+  );
+}
+
+export default function ListingDetailPage() {
+  return (
+    <Suspense fallback={<main className="market-section" style={{ paddingTop: 28 }}><div className="market-empty"><LoaderCircle className="farms-spinner" size={26} /><p>Loading produce details…</p></div></main>}>
+      <ListingDetailContent />
+    </Suspense>
   );
 }
