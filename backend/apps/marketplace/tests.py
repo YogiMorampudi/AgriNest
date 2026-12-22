@@ -1,3 +1,4 @@
+from datetime import timedelta
 import tempfile
 from decimal import Decimal
 
@@ -5,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
 from apps.accounts.models import AccountProfile
 from .models import ProduceListing, ProduceOrder
@@ -61,10 +63,11 @@ class MarketplaceFlowTests(APITestCase):
         payload.update(overrides)
         return self.client.post("/api/v1/marketplace/listings/", payload, format="json")
 
-    def test_public_discovery_distance_filter_and_privacy(self):
+    def test_authenticated_discovery_distance_filter_and_privacy(self):
         self.client.force_authenticate(user=self.seller)
         near = self._create_listing()
         self.assertEqual(near.status_code, 201)
+        near_id = near.data["id"]
         far = self._create_listing(
             title="Kashmiri Apples",
             category=ProduceListing.Category.FRUIT,
@@ -75,32 +78,103 @@ class MarketplaceFlowTests(APITestCase):
         )
         self.assertEqual(far.status_code, 201)
 
-        # Anonymous user can browse listings & filter by distance or location
+        # Unauthenticated users cannot access ANY marketplace endpoint
         self.client.force_authenticate(user=None)
+        for url in (
+            "/api/v1/marketplace/listings/",
+            f"/api/v1/marketplace/listings/{near_id}/",
+            f"/api/v1/marketplace/listings/{near_id}/photo/",
+            f"/api/v1/marketplace/listings/{near_id}/contact/",
+            "/api/v1/marketplace/listings/mine/",
+            "/api/v1/marketplace/listings/saved/",
+            "/api/v1/marketplace/orders/",
+            "/api/v1/marketplace/enquiries/",
+            "/api/v1/marketplace/admin/overview/",
+        ):
+            self.assertEqual(self.client.get(url).status_code, 401, url)
+        for url, payload in (
+            ("/api/v1/marketplace/listings/", {"title": "Blocked"}),
+            (f"/api/v1/marketplace/listings/{near_id}/save/", {}),
+            (f"/api/v1/marketplace/listings/{near_id}/report/", {"reason": "Spam"}),
+            ("/api/v1/marketplace/orders/", {"listing": near_id, "quantity": "2.00"}),
+            ("/api/v1/marketplace/enquiries/", {"listing": near_id, "message": "Hi"}),
+        ):
+            self.assertEqual(self.client.post(url, payload, format="json").status_code, 401, url)
+
+        # Invalid or expired access token is rejected with 401
+        self.assertEqual(
+            self.client.get(
+                "/api/v1/marketplace/listings/",
+                HTTP_AUTHORIZATION="Bearer not-a-valid-jwt",
+            ).status_code,
+            401,
+        )
+        expired_token = AccessToken.for_user(self.buyer)
+        expired_token.set_exp(lifetime=timedelta(seconds=-10))
+        self.assertEqual(
+            self.client.get(
+                "/api/v1/marketplace/listings/",
+                HTTP_AUTHORIZATION=f"Bearer {expired_token}",
+            ).status_code,
+            401,
+        )
+
+        # Revoked/blacklisted refresh token (simulating logout) cannot refresh
+        refresh = RefreshToken.for_user(self.buyer)
+        refresh.blacklist()
+        csrf_res = self.client.get("/api/v1/auth/csrf/")
+        csrf_val = csrf_res.json()["csrfToken"]
+        self.client.cookies["agrinest_refresh"] = str(refresh)
+        refresh_res = self.client.post(
+            "/api/v1/auth/refresh/",
+            {"client_type": "web"},
+            format="json",
+            HTTP_X_CSRFTOKEN=csrf_val,
+        )
+        self.assertEqual(refresh_res.status_code, 401)
+
+        # Authenticated buyer can browse listings, filter by distance/location, and view contact
+        self.client.force_authenticate(user=self.buyer)
         nearby = self.client.get("/api/v1/marketplace/listings/?lat=17.55&lng=80.62&radius_km=50")
         self.assertEqual(nearby.status_code, 200)
         self.assertEqual(nearby.data["count"], 1)
         self.assertEqual(nearby.data["results"][0]["title"], "Fresh Organic Tomatoes")
         self.assertEqual(nearby.data["results"][0]["distance_km"], 0.0)
-        # Seller contact details are NOT exposed publicly
+        # Seller contact details are NOT leaked in list responses
         self.assertNotIn("email", nearby.data["results"][0])
         self.assertNotIn("mobile_number", nearby.data["results"][0])
 
-        # Manual location search
         by_city = self.client.get("/api/v1/marketplace/listings/?location=Shimla")
         self.assertEqual(by_city.status_code, 200)
         self.assertEqual(by_city.data["count"], 1)
 
-        # Contact endpoint requires authentication
-        near_id = near.data["id"]
-        self.assertEqual(self.client.get(f"/api/v1/marketplace/listings/{near_id}/contact/").status_code, 401)
-
-        # Authenticated buyer can view seller contact details
-        self.client.force_authenticate(user=self.buyer)
         contact = self.client.get(f"/api/v1/marketplace/listings/{near_id}/contact/")
         self.assertEqual(contact.status_code, 200)
         self.assertEqual(contact.data["mobile_number"], "+919876543210")
         self.assertEqual(contact.data["seller_name"], "Ramesh Grower")
+
+        # Paused listing owned by seller is hidden from other users (list, retrieve, photo, contact, enquiry)
+        self.client.force_authenticate(user=self.seller)
+        self.client.patch(
+            f"/api/v1/marketplace/listings/{near_id}/",
+            {"availability_status": ProduceListing.AvailabilityStatus.PAUSED},
+            format="json",
+        )
+        self.client.force_authenticate(user=self.buyer)
+        all_res = self.client.get("/api/v1/marketplace/listings/?availability=all")
+        self.assertEqual(all_res.status_code, 200)
+        self.assertNotIn(near_id, [r["id"] for r in all_res.data["results"]])
+        self.assertEqual(self.client.get(f"/api/v1/marketplace/listings/{near_id}/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/v1/marketplace/listings/{near_id}/photo/").status_code, 404)
+        self.assertEqual(self.client.get(f"/api/v1/marketplace/listings/{near_id}/contact/").status_code, 404)
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/marketplace/enquiries/",
+                {"listing": near_id, "message": "Still available?"},
+                format="json",
+            ).status_code,
+            400,
+        )
 
     def test_seller_ownership_and_photo_validation(self):
         self.client.force_authenticate(user=self.seller)
@@ -140,6 +214,15 @@ class MarketplaceFlowTests(APITestCase):
                 self.assertEqual(created.status_code, 201)
                 self.assertTrue(created.data["has_photo"])
                 listing_id = created.data["id"]
+
+                # Listing photo requires authentication and returns private, no-store for authenticated user
+                self.client.force_authenticate(user=None)
+                self.assertEqual(self.client.get(f"/api/v1/marketplace/listings/{listing_id}/photo/").status_code, 401)
+                self.client.force_authenticate(user=self.buyer)
+                photo_res = self.client.get(f"/api/v1/marketplace/listings/{listing_id}/photo/")
+                self.assertEqual(photo_res.status_code, 200)
+                self.assertEqual(photo_res["Cache-Control"], "private, no-store")
+                photo_res.close()
 
                 # Another user cannot modify or delete seller's listing
                 self.client.force_authenticate(user=self.other)
@@ -256,14 +339,18 @@ class MarketplaceFlowTests(APITestCase):
         self.assertEqual(created.status_code, 201)
         listing_id = created.data["id"]
 
-        # PIN code & price filter
+        # PIN code & price filter requires authentication
         self.client.force_authenticate(user=None)
+        self.assertEqual(
+            self.client.get("/api/v1/marketplace/listings/?location=507101&min_price=40&max_price=50").status_code,
+            401,
+        )
+
+        # Authenticated buyer filters by PIN code & price, saves listing, sends enquiry, and reports listing
+        self.client.force_authenticate(user=self.buyer)
         pin_res = self.client.get("/api/v1/marketplace/listings/?location=507101&min_price=40&max_price=50")
         self.assertEqual(pin_res.status_code, 200)
         self.assertEqual(pin_res.data["count"], 1)
-
-        # Buyer saves listing, sends enquiry, and reports listing
-        self.client.force_authenticate(user=self.buyer)
         saved = self.client.post(f"/api/v1/marketplace/listings/{listing_id}/save/")
         self.assertEqual(saved.status_code, 201)
         self.assertTrue(saved.data["saved"])

@@ -9,7 +9,7 @@ from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -60,11 +60,9 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
     ordering = ("-created_at",)
 
     def get_permissions(self):
-        if self.action in ("list", "retrieve", "photo"):
-            return (AllowAny(),)
-        if self.action in ("create", "mine", "contact", "toggle_save", "saved_list", "report"):
-            return (IsAuthenticated(),)
-        return (IsAuthenticated(), IsSellerOrReadOnly())
+        if self.action in ("partial_update", "update", "destroy"):
+            return (IsAuthenticated(), IsSellerOrReadOnly())
+        return (IsAuthenticated(),)
 
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
@@ -77,6 +75,8 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return ProduceListing.objects.none()
+        if not self.request.user or not self.request.user.is_authenticated:
+            return ProduceListing.objects.none()
         qs = ProduceListing.objects.select_related("seller", "seller__account_profile", "farm", "crop")
         if self.action == "mine":
             return qs.filter(seller=self.request.user)
@@ -84,6 +84,20 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
             return qs.filter(saved_by__user=self.request.user)
         if self.action in ("partial_update", "update", "destroy"):
             return qs if self.request.user.is_superuser else qs.filter(seller=self.request.user)
+        if self.action in ("retrieve", "photo", "contact", "toggle_save", "report"):
+            if self.request.user.is_superuser:
+                return qs
+            return qs.filter(
+                Q(
+                    availability_status__in=(
+                        ProduceListing.AvailabilityStatus.AVAILABLE,
+                        ProduceListing.AvailabilityStatus.LOW_STOCK,
+                    )
+                )
+                | Q(seller=self.request.user)
+                | Q(orders__buyer=self.request.user)
+                | Q(saved_by__user=self.request.user)
+            ).distinct()
 
         if self.action == "list":
             availability = self.request.query_params.get("availability", "")
@@ -93,7 +107,18 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
                 ProduceListing.AvailabilityStatus.LOW_STOCK,
             ):
                 qs = qs.filter(availability_status=availability)
-            elif available_only == "true" and availability != "all":
+            elif availability == "all" or available_only != "true":
+                if not self.request.user.is_superuser:
+                    qs = qs.filter(
+                        Q(
+                            availability_status__in=(
+                                ProduceListing.AvailabilityStatus.AVAILABLE,
+                                ProduceListing.AvailabilityStatus.LOW_STOCK,
+                            )
+                        )
+                        | Q(seller=self.request.user)
+                    )
+            else:
                 qs = qs.filter(
                     availability_status__in=(
                         ProduceListing.AvailabilityStatus.AVAILABLE,
@@ -234,7 +259,9 @@ class ProduceListingViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="photo")
     def photo(self, request, pk=None):
         listing = self.get_object()
-        return _private_file_response(listing.photo, inline=True)
+        response = _private_file_response(listing.photo, inline=True)
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     @action(detail=True, methods=["get"], url_path="contact")
     def contact(self, request, pk=None):
@@ -421,6 +448,15 @@ class ListingEnquiryViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         listing = serializer.validated_data["listing"]
+        if (
+            listing.availability_status == ProduceListing.AvailabilityStatus.PAUSED
+            and listing.seller_id != request.user.pk
+            and not request.user.is_superuser
+        ):
+            return Response(
+                {"detail": "This listing is not currently accepting enquiries."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if listing.seller_id == request.user.pk:
             return Response(
                 {"detail": "You cannot send an enquiry to your own listing."},

@@ -142,11 +142,15 @@ export async function authRequest<T>(
   retryExpired = true,
 ): Promise<T> {
   const first = await send<T>(path, init, true);
-  if (first.response.status === 401 && retryExpired && accessToken) {
-    if (await refreshWebSession()) {
-      return authRequest<T>(path, init, false);
+  if (first.response.status === 401) {
+    if (retryExpired && (accessToken || refreshAvailable)) {
+      if (await refreshWebSession()) {
+        return authRequest<T>(path, init, false);
+      }
+      sessionExpiredHandler?.();
+    } else if (retryExpired || accessToken) {
+      sessionExpiredHandler?.();
     }
-    sessionExpiredHandler?.();
   }
   if (first.response.status === 403 && retryExpired) {
     const body = first.data && typeof first.data === "object" ? first.data : {};
@@ -189,11 +193,15 @@ export async function authFetchBlob(path: string, retryExpired = true): Promise<
     credentials: "include",
     cache: "no-store",
   });
-  if (response.status === 401 && retryExpired && accessToken) {
-    if (await refreshWebSession()) {
-      return authFetchBlob(path, false);
+  if (response.status === 401) {
+    if (retryExpired && (accessToken || refreshAvailable)) {
+      if (await refreshWebSession()) {
+        return authFetchBlob(path, false);
+      }
+      sessionExpiredHandler?.();
+    } else if (retryExpired || accessToken) {
+      sessionExpiredHandler?.();
     }
-    sessionExpiredHandler?.();
   }
   if (!response.ok) {
     throw new ApiError("Could not load file.", response.status);

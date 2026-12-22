@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, Leaf, LoaderCircle, Sprout } from "lucide-react";
 import { ApiError, authRequest, type AccountProfile } from "@/lib/auth-client";
-import { roleDashboard, useAuth } from "./auth-provider";
+import { consumeSignedOutRedirect, roleDashboard, safeNextPath, useAuth } from "./auth-provider";
 
 export function AuthFrame({
   eyebrow,
@@ -18,6 +18,8 @@ export function AuthFrame({
   description: string;
   children: ReactNode;
 }) {
+  const { user } = useAuth();
+  const homeHref = user ? "/" : "/login";
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
@@ -35,7 +37,7 @@ export function AuthFrame({
     <main className={`auth-page ${dark ? "auth-theme-dark" : ""}`}>
       <div className="auth-ambient auth-ambient-one" aria-hidden="true" />
       <div className="auth-ambient auth-ambient-two" aria-hidden="true" />
-      <Link href="/" className="auth-brand" aria-label="AgriNest home">
+      <Link href={homeHref} className="auth-brand" aria-label="AgriNest home">
         <span className="auth-brand-mark"><Sprout size={19} /></span>
         <span>agri<span>nest</span></span>
       </Link>
@@ -70,7 +72,7 @@ export function AuthFrame({
           </p>
         </section>
       </div>
-      <Link href="/" className="auth-back-home"><ArrowLeft size={15} /> Back to AgriNest</Link>
+      <Link href={homeHref} className="auth-back-home"><ArrowLeft size={15} /> {user ? "Back to AgriNest" : "Back to sign in"}</Link>
     </main>
   );
 }
@@ -136,14 +138,16 @@ function ApiErrorMessage({ message }: { message: string }) {
 
 export function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const nextParam = searchParams.get("next");
   const { user, loading: authLoading, login } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [verificationRequired, setVerificationRequired] = useState(false);
 
   useEffect(() => {
-    if (user) router.replace(roleDashboard(user.role));
-  }, [router, user]);
+    if (user) router.replace(safeNextPath(nextParam, user.role));
+  }, [nextParam, router, user]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -157,7 +161,7 @@ export function LoginForm() {
         password: String(form.get("password")),
         remember_me: form.get("remember_me") === "on",
       });
-      router.replace(roleDashboard(profile.role));
+      router.replace(safeNextPath(nextParam, profile.role));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to sign in.");
       setVerificationRequired(reason instanceof ApiError && reason.status === 403);
@@ -170,7 +174,7 @@ export function LoginForm() {
     <AuthFrame
       eyebrow="WELCOME BACK"
       title="Sign in to your farm"
-      description="Pick up where your work left off."
+      description={nextParam ? "Sign in to access AgriNest and continue to your requested page." : "Pick up where your work left off."}
     >
       <form className="auth-form" onSubmit={submit}>
         <AuthInput label="Email address" name="email" type="email" autoComplete="email" placeholder="you@yourfarm.com" />
@@ -454,8 +458,18 @@ export function AuthGuard({
   const { user, loading } = useAuth();
   const router = useRouter();
   useEffect(() => {
-    if (!loading && !user) router.replace("/login");
-    else if (!loading && user && allowedRoles && !allowedRoles.includes(user.role)) {
+    if (!loading && !user) {
+      if (consumeSignedOutRedirect()) {
+        router.replace("/login");
+        return;
+      }
+      const intended = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      router.replace(
+        intended && intended !== "/login"
+          ? `/login?next=${encodeURIComponent(intended)}`
+          : "/login",
+      );
+    } else if (!loading && user && allowedRoles && !allowedRoles.includes(user.role)) {
       router.replace(roleDashboard(user.role));
     }
   }, [allowedRoles, loading, router, user]);

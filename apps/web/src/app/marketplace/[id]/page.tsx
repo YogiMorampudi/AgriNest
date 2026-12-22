@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { authRequest } from "@/lib/auth-client";
 import { useAuth } from "@/components/auth/auth-provider";
+import { AuthGuard } from "@/components/auth/auth-ui";
+import { PrivateImage } from "@/components/dashboard/activities-panel";
 import type { ListingRecord } from "@/components/marketplace/marketplace-home";
 import "@/components/marketplace/marketplace.css";
 
@@ -40,14 +42,6 @@ const currency = new Intl.NumberFormat("en-IN", {
   currency: "INR",
   maximumFractionDigits: 2,
 });
-
-function photoUrl(id: string) {
-  const apiBase =
-    typeof window !== "undefined" && process.env.NODE_ENV === "production"
-      ? ""
-      : (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
-  return `${apiBase}/api/v1/marketplace/listings/${id}/photo/`;
-}
 
 function ListingDetailContent() {
   const { id } = useParams<{ id: string }>();
@@ -225,12 +219,14 @@ function ListingDetailContent() {
         <div className="market-map-layout">
           <div className="market-hero-card" style={{ padding: 26 }}>
             {item.has_photo ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={photoUrl(item.id)}
-                alt={item.title}
-                style={{ width: "100%", maxHeight: 360, objectFit: "cover", borderRadius: 16, marginBottom: 18 }}
-              />
+              <div style={{ width: "100%", maxHeight: 360, overflow: "hidden", borderRadius: 16, marginBottom: 18 }}>
+                <PrivateImage
+                  path={`/api/v1/marketplace/listings/${item.id}/photo/`}
+                  alt={item.title}
+                  className="listing-detail-photo"
+                  fallback={<div className="listing-media" style={{ borderRadius: 16 }}><Sprout size={54} strokeWidth={1.3} /></div>}
+                />
+              </div>
             ) : (
               <div className="listing-media" style={{ borderRadius: 16, marginBottom: 18 }}>
                 <Sprout size={54} strokeWidth={1.3} />
@@ -345,8 +341,10 @@ function ListingDetailContent() {
 
 export default function ListingDetailPage() {
   return (
-    <Suspense fallback={<main className="market-section" style={{ paddingTop: 28 }}><div className="market-empty"><LoaderCircle className="farms-spinner" size={26} /><p>Loading produce details…</p></div></main>}>
-      <ListingDetailContent />
-    </Suspense>
+    <AuthGuard>
+      <Suspense fallback={<main className="market-section" style={{ paddingTop: 28 }}><div className="market-empty"><LoaderCircle className="farms-spinner" size={26} /><p>Loading produce details…</p></div></main>}>
+        <ListingDetailContent />
+      </Suspense>
+    </AuthGuard>
   );
 }

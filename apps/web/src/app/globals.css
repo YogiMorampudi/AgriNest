@@ -75,7 +75,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   z-index: 30;
   height: 76px;
   border-bottom: 1px solid var(--glass-stroke);
-  background: color-mix(in srgb, var(--background) 78%, transparent);
+  background: color-mix(in srgb, var(--background) 90%, transparent);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
 }

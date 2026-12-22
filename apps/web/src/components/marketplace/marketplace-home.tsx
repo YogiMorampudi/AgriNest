@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { authRequest } from "@/lib/auth-client";
 import { useAuth } from "@/components/auth/auth-provider";
+import { PrivateImage } from "@/components/dashboard/activities-panel";
 import type { ApiPage } from "@/lib/api-pagination";
 import "./marketplace.css";
 
@@ -108,14 +109,6 @@ const currency = new Intl.NumberFormat("en-IN", {
   currency: "INR",
   maximumFractionDigits: 2,
 });
-
-function photoUrl(id: string) {
-  const apiBase =
-    typeof window !== "undefined" && process.env.NODE_ENV === "production"
-      ? ""
-      : (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
-  return `${apiBase}/api/v1/marketplace/listings/${id}/photo/`;
-}
 
 function CategoryIcon({ category }: { category: ProduceCategory }) {
   if (category === "flower") return <Flower2 size={38} strokeWidth={1.3} />;
@@ -675,8 +668,11 @@ export default function MarketplaceHome() {
                 <button type="button" className="listing-card" key={item.id} onClick={() => openListing(item)}>
                   <div className="listing-media">
                     {item.has_photo ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={photoUrl(item.id)} alt={item.title} />
+                      <PrivateImage
+                        path={`/api/v1/marketplace/listings/${item.id}/photo/`}
+                        alt={item.title}
+                        fallback={<CategoryIcon category={item.category} />}
+                      />
                     ) : (
                       <CategoryIcon category={item.category} />
                     )}
@@ -773,8 +769,11 @@ export default function MarketplaceHome() {
                 <div className="listing-card" style={{ cursor: "default" }}>
                   <div className="listing-media">
                     {mapSelected.has_photo ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={photoUrl(mapSelected.id)} alt={mapSelected.title} />
+                      <PrivateImage
+                        path={`/api/v1/marketplace/listings/${mapSelected.id}/photo/`}
+                        alt={mapSelected.title}
+                        fallback={<CategoryIcon category={mapSelected.category} />}
+                      />
                     ) : (
                       <CategoryIcon category={mapSelected.category} />
                     )}
@@ -829,12 +828,14 @@ export default function MarketplaceHome() {
               </button>
             </div>
             {selected.has_photo && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={photoUrl(selected.id)}
-                alt={selected.title}
-                style={{ width: "100%", height: 210, objectFit: "cover", borderRadius: 14, marginBottom: 12 }}
-              />
+              <div style={{ width: "100%", height: 210, overflow: "hidden", borderRadius: 14, marginBottom: 12 }}>
+                <PrivateImage
+                  path={`/api/v1/marketplace/listings/${selected.id}/photo/`}
+                  alt={selected.title}
+                  className="listing-modal-photo"
+                  fallback={<div className="listing-media" style={{ height: 210 }}><CategoryIcon category={selected.category} /></div>}
+                />
+              </div>
             )}
             <div className="listing-meta" style={{ marginBottom: 10 }}>
               <span className="listing-price">

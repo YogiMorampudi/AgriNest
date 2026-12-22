@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   AlertCircle,
   CalendarDays,
@@ -104,7 +104,17 @@ async function fetchAll<T>(endpoint: string): Promise<T[]> {
   return items;
 }
 
-export function PrivateImage({ path, alt, className = "" }: { path: string; alt: string; className?: string }) {
+export function PrivateImage({
+  path,
+  alt,
+  className = "",
+  fallback = null,
+}: {
+  path: string;
+  alt: string;
+  className?: string;
+  fallback?: ReactNode;
+}) {
   const [src, setSrc] = useState<string | null>(null);
 
   useEffect(() => {
@@ -125,7 +135,7 @@ export function PrivateImage({ path, alt, className = "" }: { path: string; alt:
     };
   }, [path]);
 
-  if (!src) return null;
+  if (!src) return <>{fallback}</>;
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={src} alt={alt} className={className} />;
 }

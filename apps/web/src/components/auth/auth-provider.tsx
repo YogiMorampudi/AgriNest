@@ -42,7 +42,57 @@ function roleDashboard(role: AccountProfile["role"]) {
   return "/dashboard";
 }
 
-export { roleDashboard };
+const AUTH_PATHS = new Set([
+  "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+  "/resend-verification",
+]);
+
+function safeNextPath(raw: string | null, role: AccountProfile["role"]): string {
+  const fallback = roleDashboard(role);
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) {
+    return fallback;
+  }
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return fallback;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw, "https://agrinest.local");
+  } catch {
+    return fallback;
+  }
+  if (parsed.origin !== "https://agrinest.local") {
+    return fallback;
+  }
+  const pathname = parsed.pathname;
+  if (AUTH_PATHS.has(pathname)) {
+    return fallback;
+  }
+  if ((pathname === "/admin" || pathname.startsWith("/admin/")) && role !== "super_admin") {
+    return fallback;
+  }
+  if ((pathname === "/manager" || pathname.startsWith("/manager/")) && role !== "farm_manager") {
+    return fallback;
+  }
+  if ((pathname === "/worker" || pathname.startsWith("/worker/")) && role !== "farm_worker") {
+    return fallback;
+  }
+  return `${pathname}${parsed.search}${parsed.hash}`;
+}
+
+let redirectingFromLogout = false;
+
+function consumeSignedOutRedirect() {
+  const flag = redirectingFromLogout;
+  redirectingFromLogout = false;
+  return flag;
+}
+
+export { consumeSignedOutRedirect, roleDashboard, safeNextPath };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AccountProfile | null>(null);
@@ -60,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(async (credentials: Credentials) => {
+    redirectingFromLogout = false;
     clearClientSession();
     const response = await authRequest<{ access: string; user: AccountProfile }>(
       "/api/v1/auth/login/",
@@ -73,6 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    redirectingFromLogout = true;
     try {
       await authRequest<null>(
         "/api/v1/auth/logout/",
@@ -80,12 +132,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         false,
       );
     } finally {
+      try {
+        window.localStorage.setItem("agrinest-logout", String(Date.now()));
+      } catch {
+        // Ignore storage errors in restricted browsing modes.
+      }
       clearSession();
     }
   }, [clearSession]);
 
   useEffect(() => {
     setSessionExpiredHandler(clearSession);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "agrinest-logout") {
+        redirectingFromLogout = true;
+        clearSession();
+      }
+    };
+    window.addEventListener("storage", onStorage);
     let active = true;
     void (async () => {
       try {
@@ -102,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })();
     return () => {
       active = false;
+      window.removeEventListener("storage", onStorage);
       setSessionExpiredHandler(null);
     };
   }, [clearSession]);
