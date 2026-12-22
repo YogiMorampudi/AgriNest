@@ -316,6 +316,21 @@
 .payment-summary-line.is-total { padding-top: 8px; border-top: 1px solid var(--glass-border); font-size: 15px; color: var(--text-primary); }
 .upi-apps-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .upi-app-pill { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 650; border: 1px solid var(--glass-border); background: color-mix(in srgb, var(--green-pale) 65%, var(--surface)); color: var(--text-primary); }
+.upi-quick-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.upi-quick-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--glass-border); background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--text-primary); font: inherit; font-size: 11.5px; font-weight: 650; cursor: pointer; transition: transform 0.14s ease, border-color 0.14s ease; }
+.upi-quick-btn:hover:not(:disabled) { transform: translateY(-1px); border-color: rgba(35, 122, 75, 0.45); }
+.upi-quick-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.upi-picker-label { margin: 0 0 8px; font-size: 11.5px; font-weight: 700; color: var(--text-secondary); letter-spacing: 0.02em; }
+.upi-app-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.upi-app-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--glass-border); background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--text-primary); font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer; text-align: left; transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease; }
+.upi-app-card:hover { transform: translateY(-1px); border-color: rgba(35, 122, 75, 0.4); }
+.upi-app-card.is-selected { border-color: #1f6b41; background: color-mix(in srgb, var(--green-pale) 85%, var(--surface)); box-shadow: 0 0 0 2px rgba(31, 107, 65, 0.22); }
+.upi-app-dot { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 999px; font-size: 10px; font-weight: 800; color: #fff; flex-shrink: 0; }
+.upi-app-gpay .upi-app-dot { background: linear-gradient(135deg, #4285f4, #34a853); }
+.upi-app-phonepe .upi-app-dot { background: linear-gradient(135deg, #5f259f, #7b3fc4); }
+.upi-app-paytm .upi-app-dot { background: linear-gradient(135deg, #00baf2, #002e6e); }
+.upi-app-other .upi-app-dot { background: linear-gradient(135deg, #237a4b, #174b32); font-size: 8px; }
+@media (max-width: 480px) { .upi-app-grid { grid-template-columns: 1fr; } }
 .theme-dark .order-status-pending { color: #f6cd86; background: rgba(245, 186, 86, 0.2); }
 .theme-dark .order-status-accepted, .theme-dark .order-status-delivered { color: #94e2af; background: rgba(56, 168, 102, 0.22); }
 .theme-dark .order-status-processing, .theme-dark .order-status-ready, .theme-dark .order-status-shipped { color: #9bd0f7; background: rgba(66, 153, 225, 0.2); }

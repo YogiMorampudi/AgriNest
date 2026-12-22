@@ -114,6 +114,50 @@ interface RazorpayInstance {
 
 type RazorpayConstructor = new (options: Record<string, unknown>) => RazorpayInstance;
 
+type UpiAppKey = "gpay" | "phonepe" | "paytm" | "other";
+
+const UPI_APPS: {
+  key: UpiAppKey;
+  label: string;
+  badge: string;
+  blockName: string;
+  appPackage: string;
+  className: string;
+}[] = [
+  {
+    key: "gpay",
+    label: "Google Pay",
+    badge: "G",
+    blockName: "Pay with Google Pay (UPI)",
+    appPackage: "com.google.android.apps.nbu.paisa.user",
+    className: "upi-app-gpay",
+  },
+  {
+    key: "phonepe",
+    label: "PhonePe",
+    badge: "Pe",
+    blockName: "Pay with PhonePe (UPI)",
+    appPackage: "com.phonepe.app",
+    className: "upi-app-phonepe",
+  },
+  {
+    key: "paytm",
+    label: "Paytm",
+    badge: "P",
+    blockName: "Pay with Paytm (UPI)",
+    appPackage: "net.one97.paytm",
+    className: "upi-app-paytm",
+  },
+  {
+    key: "other",
+    label: "BHIM / Other UPI",
+    badge: "UPI",
+    blockName: "Pay via UPI QR or UPI ID",
+    appPackage: "",
+    className: "upi-app-other",
+  },
+];
+
 function loadRazorpayScript(): Promise<boolean> {
   return new Promise((resolve) => {
     if (typeof window === "undefined") {
@@ -208,6 +252,7 @@ export default function MarketplacePanel({
   const [payOrder, setPayOrder] = useState<OrderRecord | null>(null);
   const [payBusy, setPayBusy] = useState(false);
   const [payError, setPayError] = useState("");
+  const [selectedUpiApp, setSelectedUpiApp] = useState<UpiAppKey>("gpay");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -430,6 +475,14 @@ export default function MarketplacePanel({
         return;
       }
       const mobile = isMobileDevice();
+      const chosenApp = UPI_APPS.find((a) => a.key === selectedUpiApp) ?? UPI_APPS[0];
+      const upiInstrument: Record<string, unknown> = {
+        method: "upi",
+        flows: mobile ? ["intent", "collect", "qr"] : ["qr", "collect"],
+      };
+      if (mobile && chosenApp.appPackage) {
+        upiInstrument.apps = [chosenApp.appPackage];
+      }
       const rzp = new RazorpayCtor({
         key: init.key_id,
         amount: init.amount_paise,
@@ -441,6 +494,7 @@ export default function MarketplacePanel({
           name: init.buyer_name,
           email: init.buyer_email,
           contact: init.contact_phone,
+          method: "upi",
         },
         method: {
           upi: true,
@@ -452,8 +506,8 @@ export default function MarketplacePanel({
           display: {
             blocks: {
               upi: {
-                name: mobile ? "Pay via UPI App (GPay, PhonePe, Paytm)" : "Pay via UPI QR or UPI ID",
-                instruments: [{ method: "upi", flows: mobile ? ["intent", "collect", "qr"] : ["qr", "collect"] }],
+                name: mobile ? chosenApp.blockName : `Pay via ${chosenApp.label} / UPI QR`,
+                instruments: [upiInstrument],
               },
             },
             sequence: ["block.upi"],
@@ -772,16 +826,45 @@ export default function MarketplacePanel({
                 ) : (
                   order.payment_status !== "paid"
                   && !["rejected", "cancelled"].includes(order.status) && (
-                    <GlassButton
-                      onClick={() => {
-                        setPayOrder(order);
-                        setPayError("");
-                      }}
-                      disabled={saving || payBusy}
-                    >
-                      <CreditCard size={14} />
-                      {order.payment_status === "failed" ? "Retry Payment" : "Pay Now"}
-                    </GlassButton>
+                    <>
+                      <GlassButton
+                        onClick={() => {
+                          setPayOrder(order);
+                          setSelectedUpiApp("gpay");
+                          setPayError("");
+                        }}
+                        disabled={saving || payBusy}
+                      >
+                        <CreditCard size={14} />
+                        {order.payment_status === "failed" ? "Retry Payment" : "Pay Now"}
+                      </GlassButton>
+                      <div className="upi-quick-actions" aria-label="Quick UPI apps">
+                        <button
+                          type="button"
+                          className="upi-quick-btn upi-app-gpay"
+                          onClick={() => {
+                            setPayOrder(order);
+                            setSelectedUpiApp("gpay");
+                            setPayError("");
+                          }}
+                          disabled={saving || payBusy}
+                        >
+                          <span className="upi-app-dot">G</span> Google Pay
+                        </button>
+                        <button
+                          type="button"
+                          className="upi-quick-btn upi-app-phonepe"
+                          onClick={() => {
+                            setPayOrder(order);
+                            setSelectedUpiApp("phonepe");
+                            setPayError("");
+                          }}
+                          disabled={saving || payBusy}
+                        >
+                          <span className="upi-app-dot">Pe</span> PhonePe
+                        </button>
+                      </div>
+                    </>
                   )
                 )}
               </div>
@@ -822,7 +905,11 @@ export default function MarketplacePanel({
         eyebrow="SECURE RAZORPAY CHECKOUT"
         onClose={() => { if (!payBusy) { setPayOrder(null); setPayError(""); } }}
         onSubmit={startRazorpayPayment}
-        submitLabel={payOrder ? `Pay ${currency.format(payableAmount(payOrder))} with Razorpay` : "Pay Now"}
+        submitLabel={
+          payOrder
+            ? `Pay ${currency.format(payableAmount(payOrder))} with ${(UPI_APPS.find((a) => a.key === selectedUpiApp) ?? UPI_APPS[0]).label}`
+            : "Pay Now"
+        }
         submitting={payBusy}
       >
         {payError && <p className="farms-error modal-farm-error" role="alert"><AlertCircle size={15} />{payError}</p>}
@@ -850,15 +937,28 @@ export default function MarketplacePanel({
                 <strong>{currency.format(payableAmount(payOrder))}</strong>
               </div>
             </div>
-            <div className="upi-apps-strip" aria-label="Supported UPI apps">
-              <span className="upi-app-pill">Google Pay</span>
-              <span className="upi-app-pill">PhonePe</span>
-              <span className="upi-app-pill">Paytm</span>
-              <span className="upi-app-pill">BHIM &amp; other UPI apps</span>
+            <p className="upi-picker-label">Choose your UPI app</p>
+            <div className="upi-app-grid" role="radiogroup" aria-label="Select UPI app">
+              {UPI_APPS.map((app) => {
+                const active = selectedUpiApp === app.key;
+                return (
+                  <button
+                    key={app.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`upi-app-card ${app.className} ${active ? "is-selected" : ""}`}
+                    onClick={() => setSelectedUpiApp(app.key)}
+                  >
+                    <span className="upi-app-dot">{app.badge}</span>
+                    <span>{app.label}</span>
+                  </button>
+                );
+              })}
             </div>
             <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}>
               <Smartphone size={14} />
-              On mobile, choose your UPI app directly; on desktop, scan the UPI QR code or enter your UPI ID. Payment is verified securely by the server before marking Paid.
+              On mobile, Razorpay opens your selected UPI app directly; on desktop, scan the UPI QR code with Google Pay, PhonePe, Paytm, or enter your UPI ID. Payment is verified securely on the server before marking Paid.
             </p>
           </>
         )}
