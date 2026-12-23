@@ -1,4 +1,4 @@
-import { colors } from "./theme";
+import { lightColors, type ThemeColors } from "./theme";
 
 export function formatINR(value: string | number | null | undefined): string {
   const num = Number(value ?? 0);
@@ -25,7 +25,14 @@ export function formatDateTime(value: string | null | undefined): string {
   });
 }
 
-export function orderStatusTone(status: string): { bg: string; fg: string } {
+export function todayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function orderStatusTone(
+  status: string,
+  palette: ThemeColors = lightColors,
+): { bg: string; fg: string } {
   switch (status) {
     case "accepted":
     case "ready":
@@ -34,20 +41,25 @@ export function orderStatusTone(status: string): { bg: string; fg: string } {
     case "available":
     case "growing":
     case "active":
-      return { bg: colors.successSoft, fg: colors.success };
+    case "ok":
+    case "harvested":
+      return { bg: palette.successSoft, fg: palette.success };
     case "pending":
     case "low_stock":
-      return { bg: colors.warningSoft, fg: colors.warning };
+    case "expiring_soon":
+    case "planned":
+      return { bg: palette.warningSoft, fg: palette.warning };
     case "processing":
     case "shipped":
-      return { bg: colors.infoSoft, fg: colors.info };
+      return { bg: palette.infoSoft, fg: palette.info };
     case "rejected":
     case "cancelled":
     case "failed":
     case "sold_out":
-      return { bg: colors.dangerSoft, fg: colors.danger };
+    case "expired":
+      return { bg: palette.dangerSoft, fg: palette.danger };
     default:
-      return { bg: colors.primarySoft, fg: colors.primary };
+      return { bg: palette.primarySoft, fg: palette.primary };
   }
 }
 
@@ -58,33 +70,84 @@ export function humanize(value: string | null | undefined): string {
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
+// Matches backend ProduceListing.Category
 export const LISTING_CATEGORIES = [
   { value: "", label: "All" },
-  { value: "vegetables", label: "Vegetables" },
-  { value: "fruits", label: "Fruits" },
-  { value: "grains", label: "Grains" },
-  { value: "pulses", label: "Pulses" },
-  { value: "spices", label: "Spices" },
-  { value: "dairy", label: "Dairy" },
+  { value: "vegetable", label: "Vegetables" },
+  { value: "fruit", label: "Fruits" },
+  { value: "grain", label: "Grains" },
+  { value: "pulse", label: "Pulses" },
+  { value: "spice", label: "Spices" },
+  { value: "seed", label: "Seeds" },
+  { value: "plant", label: "Plants" },
+  { value: "flower", label: "Flowers" },
+  { value: "herb", label: "Herbs" },
+  { value: "crop", label: "Crops" },
   { value: "other", label: "Other" },
 ];
 
+// Matches backend Crop.Category
 export const CROP_CATEGORIES = [
   { value: "vegetable", label: "Vegetable" },
   { value: "fruit", label: "Fruit" },
   { value: "grain", label: "Grain" },
-  { value: "pulse", label: "Pulse" },
+  { value: "legume", label: "Legume / Pulse" },
+  { value: "oilseed", label: "Oilseed" },
   { value: "spice", label: "Spice" },
+  { value: "cash_crop", label: "Cash Crop" },
+  { value: "herb", label: "Herb" },
+  { value: "flower", label: "Flower" },
   { value: "other", label: "Other" },
 ];
 
+// Matches backend Crop.GrowthStage
 export const GROWTH_STAGES = [
-  { value: "seed", label: "Seed" },
+  { value: "seed_prep", label: "Seed Prep" },
   { value: "germination", label: "Germination" },
+  { value: "seedling", label: "Seedling" },
   { value: "vegetative", label: "Vegetative" },
   { value: "flowering", label: "Flowering" },
   { value: "fruiting", label: "Fruiting" },
+  { value: "maturity", label: "Maturity" },
+  { value: "harvested", label: "Harvested" },
+];
+
+// Matches backend FarmActivity.ActivityType
+export const ACTIVITY_TYPES = [
+  { value: "", label: "All" },
+  { value: "fertilization", label: "Fertilization" },
+  { value: "pest_control", label: "Pest Control" },
+  { value: "irrigation", label: "Irrigation" },
   { value: "harvest", label: "Harvest" },
+  { value: "planting", label: "Planting" },
+  { value: "weeding", label: "Weeding" },
+  { value: "pruning", label: "Pruning" },
+  { value: "scouting", label: "Scouting" },
+  { value: "soil_test", label: "Soil Test" },
+  { value: "maintenance", label: "Maintenance" },
+  { value: "note", label: "Note" },
+];
+
+// Matches backend InventoryItem.Category
+export const INVENTORY_CATEGORIES = [
+  { value: "", label: "All" },
+  { value: "fertilizer", label: "Fertilizers" },
+  { value: "pesticide", label: "Pesticides" },
+  { value: "herbicide", label: "Herbicides" },
+  { value: "seed", label: "Seeds" },
+  { value: "tool", label: "Tools" },
+  { value: "equipment", label: "Equipment" },
+  { value: "fuel", label: "Fuel" },
+  { value: "packaging", label: "Packaging" },
+  { value: "other", label: "Other" },
+];
+
+// Matches backend FarmMembership.Role
+export const FARM_ROLES = [
+  { value: "farm_worker", label: "Worker" },
+  { value: "farm_manager", label: "Manager" },
+  { value: "farmer", label: "Farmer" },
+  { value: "farm_admin", label: "Admin" },
 ];
 
 export const LISTING_UNITS = ["kg", "quintal", "ton", "dozen", "litre", "piece", "box"];

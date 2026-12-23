@@ -10,6 +10,7 @@ import {
   getListingContact,
   toggleSaveListing,
 } from "../../src/api";
+import { useCart } from "../../src/cart-context";
 import {
   Badge,
   Button,
@@ -27,6 +28,7 @@ import { colors, spacing } from "../../src/theme";
 export default function ListingDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const qc = useQueryClient();
+  const { addItem } = useCart();
   const [contact, setContact] = useState<ListingContact | null>(null);
   const [qty, setQty] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<"online_upi" | "pay_at_pickup">("online_upi");
@@ -239,6 +241,15 @@ export default function ListingDetailScreen() {
               setError("");
               orderMutation.mutate();
             }}
+          />
+          <Button
+            label="Add to Cart"
+            variant="secondary"
+            onPress={() => {
+              addItem(item, parsedQty > 0 ? parsedQty : undefined);
+              setSuccess("Added to cart!");
+            }}
+            style={{ marginTop: spacing.sm }}
           />
         </Card>
       )}

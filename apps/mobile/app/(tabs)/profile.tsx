@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { CheckCheck, LogOut } from "lucide-react-native";
+import { BarChart3, CheckCheck, ChevronRight, LogOut, Moon, Sun } from "lucide-react-native";
 import { useState } from "react";
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { listNotifications, markAllNotificationsRead, markNotificationRead } from "../../src/api";
 import { apiBase, updateProfileMobile } from "../../src/auth";
@@ -17,11 +17,13 @@ import {
   TextField,
 } from "../../src/components/ui";
 import { formatDateTime, humanize } from "../../src/format";
-import { colors, spacing } from "../../src/theme";
+import { spacing } from "../../src/theme";
+import { useTheme } from "../../src/theme-context";
 
 export default function ProfileTab() {
   const qc = useQueryClient();
   const { profile, setProfile, signOut } = useAuth();
+  const { colors, isDark, toggleTheme } = useTheme();
   const [fullName, setFullName] = useState(profile?.full_name ?? "");
   const [mobileNumber, setMobileNumber] = useState(profile?.mobile_number ?? "");
   const [error, setError] = useState("");
@@ -48,7 +50,6 @@ export default function ProfileTab() {
     mutationFn: markAllNotificationsRead,
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["notifications"] }),
   });
-
   const readOneMutation = useMutation({
     mutationFn: markNotificationRead,
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["notifications"] }),
@@ -66,7 +67,7 @@ export default function ProfileTab() {
   }
 
   return (
-    <SafeAreaView style={styles.safe} edges={["top"]}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={["top"]}>
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={
@@ -77,25 +78,49 @@ export default function ProfileTab() {
           />
         }
       >
-        <ScreenHeader eyebrow="ACCOUNT" title="Profile" subtitle={profile?.email ?? ""} />
+        <ScreenHeader eyebrow="ACCOUNT & PREFERENCES" title="Settings" subtitle={profile?.email ?? ""} />
 
-        <Card style={styles.card}>
-          <View style={styles.badgeRow}>
-            <Badge
-              label={humanize(profile?.role)}
-              bg={colors.primarySoft}
-              fg={colors.primary}
+        {/* Appearance & Reports */}
+        <Card style={{ marginBottom: spacing.lg, gap: 14 }}>
+          <View style={styles.rowBetween}>
+            <View style={styles.rowLeft}>
+              {isDark ? <Moon size={18} color={colors.primary} /> : <Sun size={18} color={colors.primary} />}
+              <Text style={{ fontSize: 15, fontWeight: "700", color: colors.text }}>
+                Dark Mode
+              </Text>
+            </View>
+            <Switch
+              value={isDark}
+              onValueChange={toggleTheme}
+              trackColor={{ true: colors.primary, false: colors.borderStrong }}
             />
+          </View>
+          <Pressable
+            onPress={() => router.push("/reports")}
+            style={[styles.linkRow, { borderTopColor: colors.border }]}
+          >
+            <View style={styles.rowLeft}>
+              <BarChart3 size={18} color={colors.primary} />
+              <Text style={{ fontSize: 15, fontWeight: "700", color: colors.text }}>
+                Sales & Farm Reports
+              </Text>
+            </View>
+            <ChevronRight size={18} color={colors.textLight} />
+          </Pressable>
+        </Card>
+
+        {/* Profile Form */}
+        <Card style={{ marginBottom: spacing.lg }}>
+          <View style={styles.badgeRow}>
+            <Badge label={humanize(profile?.role)} bg={colors.primarySoft} fg={colors.primary} />
             <Badge
               label={profile?.email_verified ? "Email verified" : "Unverified"}
               bg={profile?.email_verified ? colors.successSoft : colors.warningSoft}
               fg={profile?.email_verified ? colors.success : colors.warning}
             />
           </View>
-
           <ErrorBanner message={error} />
           <SuccessBanner message={success} />
-
           <TextField label="Full name" value={fullName} onChangeText={setFullName} />
           <TextField
             label="Mobile number"
@@ -104,9 +129,8 @@ export default function ProfileTab() {
             keyboardType="phone-pad"
             placeholder="+91 98765 43210"
           />
-
           <Button
-            label="Save changes"
+            label="Save profile"
             loading={updateMutation.isPending}
             onPress={() =>
               updateMutation.mutate({
@@ -117,19 +141,21 @@ export default function ProfileTab() {
           />
         </Card>
 
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Notifications ({notifications.length})</Text>
+        {/* Notifications */}
+        <View style={styles.rowBetween}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>
+            Notifications ({notifications.length})
+          </Text>
           {notifications.some((n) => !n.is_read) ? (
-            <Pressable style={styles.markAllBtn} onPress={() => readAllMutation.mutate()}>
+            <Pressable style={styles.rowLeft} onPress={() => readAllMutation.mutate()}>
               <CheckCheck size={14} color={colors.primary} />
-              <Text style={styles.markAllText}>Mark all read</Text>
+              <Text style={{ fontSize: 12, fontWeight: "700", color: colors.primary }}>Mark all read</Text>
             </Pressable>
           ) : null}
         </View>
-
         {notifications.length === 0 ? (
           <Card style={{ marginBottom: spacing.lg }}>
-            <Text style={styles.muted}>No notifications yet.</Text>
+            <Text style={{ fontSize: 13, color: colors.textMuted }}>No notifications yet.</Text>
           </Card>
         ) : (
           notifications.slice(0, 10).map((item) => (
@@ -141,29 +167,33 @@ export default function ProfileTab() {
               }}
               style={{ marginBottom: spacing.sm }}
             >
-              <Card style={[styles.notifCard, !item.is_read && styles.notifUnread]}>
-                <Text style={styles.notifTitle}>{item.title}</Text>
-                <Text style={styles.notifBody}>{item.message}</Text>
-                <Text style={styles.notifTime}>{formatDateTime(item.created_at)}</Text>
+              <Card
+                style={[
+                  { gap: 3 },
+                  !item.is_read && { borderColor: colors.primaryBorder },
+                ]}
+              >
+                <Text style={{ fontSize: 14, fontWeight: "700", color: colors.text }}>{item.title}</Text>
+                <Text style={{ fontSize: 12, color: colors.textSecondary, lineHeight: 18 }}>{item.message}</Text>
+                <Text style={{ fontSize: 11, color: colors.textLight }}>{formatDateTime(item.created_at)}</Text>
               </Card>
             </Pressable>
           ))
         )}
 
-        <Card style={{ marginTop: spacing.md, marginBottom: spacing.lg, gap: 4 }}>
-          <Text style={styles.envLabel}>API Endpoint</Text>
-          <Text style={styles.envVal}>{apiBase}</Text>
+        <Card style={{ marginVertical: spacing.md, gap: 4 }}>
+          <Text style={{ fontSize: 11, fontWeight: "700", color: colors.textMuted, textTransform: "uppercase" }}>
+            Connected API
+          </Text>
+          <Text style={{ fontSize: 12, color: colors.textSecondary }}>{apiBase}</Text>
         </Card>
 
-        <Button
-          label="Sign out"
-          variant="danger"
-          loading={signingOut}
-          onPress={() => void handleSignOut()}
-        />
+        <Button label="Sign out" variant="danger" loading={signingOut} onPress={() => void handleSignOut()} />
         <View style={styles.signOutHint}>
           <LogOut size={12} color={colors.textLight} />
-          <Text style={styles.mutedSmall}>Clears encrypted session tokens from this device</Text>
+          <Text style={{ fontSize: 11, color: colors.textLight }}>
+            Clears encrypted session tokens from this device
+          </Text>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -171,33 +201,11 @@ export default function ProfileTab() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
   scroll: { padding: spacing.lg, paddingBottom: 40 },
-  card: { marginBottom: spacing.xl },
+  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
+  rowLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
+  linkRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingTop: 12, borderTopWidth: 1 },
   badgeRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: spacing.lg },
-  sectionHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: spacing.sm,
-  },
-  sectionTitle: { fontSize: 15, fontWeight: "700", color: colors.text },
-  markAllBtn: { flexDirection: "row", alignItems: "center", gap: 4 },
-  markAllText: { fontSize: 12, fontWeight: "700", color: colors.primary },
-  notifCard: { gap: 3 },
-  notifUnread: { borderColor: colors.primaryBorder, backgroundColor: "#F8FCF9" },
-  notifTitle: { fontSize: 14, fontWeight: "700", color: colors.text },
-  notifBody: { fontSize: 12, color: colors.textSecondary, lineHeight: 18 },
-  notifTime: { fontSize: 11, color: colors.textLight, marginTop: 2 },
-  muted: { fontSize: 13, color: colors.textMuted },
-  envLabel: { fontSize: 11, fontWeight: "700", color: colors.textMuted, textTransform: "uppercase" },
-  envVal: { fontSize: 12, color: colors.textSecondary },
-  signOutHint: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    marginTop: 10,
-  },
-  mutedSmall: { fontSize: 11, color: colors.textLight },
+  sectionTitle: { fontSize: 15, fontWeight: "700" },
+  signOutHint: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 10 },
 });

@@ -11,24 +11,46 @@ import {
   type TextInputProps,
   type ViewStyle,
 } from "react-native";
-import { colors, radius, shadow, spacing } from "../theme";
+import { radius, shadow, spacing } from "../theme";
+import { useTheme } from "../theme-context";
 
 export function BrandMark({ size = "md" }: { size?: "sm" | "md" }) {
+  const { colors } = useTheme();
   const isSmall = size === "sm";
   return (
     <View style={styles.brandRow}>
-      <View style={[styles.brandIcon, isSmall && styles.brandIconSm]}>
-        <Text style={[styles.brandIconText, isSmall && { fontSize: 15 }]}>✦</Text>
+      <View
+        style={[
+          styles.brandIcon,
+          { backgroundColor: colors.primarySoft, borderColor: colors.primaryBorder, borderWidth: 1 },
+          isSmall && styles.brandIconSm,
+        ]}
+      >
+        <Text style={{ color: colors.primary, fontSize: isSmall ? 15 : 20 }}>✦</Text>
       </View>
-      <Text style={[styles.brandText, isSmall && { fontSize: 17 }]}>
-        agri<Text style={styles.brandLight}>nest</Text>
+      <Text style={[styles.brandText, { color: colors.text }, isSmall && { fontSize: 17 }]}>
+        agri<Text style={{ color: colors.textMuted, fontWeight: "400" }}>nest</Text>
       </Text>
     </View>
   );
 }
 
 export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[styles.card, style]}>{children}</View>;
+  const { colors } = useTheme();
+  return (
+    <View
+      style={[
+        styles.card,
+        {
+          backgroundColor: colors.cardGlass,
+          borderColor: colors.border,
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
 }
 
 export function Button({
@@ -48,6 +70,7 @@ export function Button({
   style?: StyleProp<ViewStyle>;
   compact?: boolean;
 }) {
+  const { colors } = useTheme();
   const isDisabled = disabled || loading;
   const bg =
     variant === "primary"
@@ -93,21 +116,26 @@ export function TextField({
   style,
   ...rest
 }: TextInputProps & { label: string; error?: string }) {
+  const { colors } = useTheme();
   return (
     <View style={styles.fieldWrap}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+      <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>{label}</Text>
       <TextInput
         placeholderTextColor={colors.textLight}
         multiline={multiline}
         style={[
           styles.input,
+          {
+            borderColor: error ? colors.danger : colors.borderStrong,
+            backgroundColor: colors.card,
+            color: colors.text,
+          },
           multiline && styles.inputMultiline,
-          error ? { borderColor: colors.danger } : null,
           style,
         ]}
         {...rest}
       />
-      {error ? <Text style={styles.fieldError}>{error}</Text> : null}
+      {error ? <Text style={[styles.fieldError, { color: colors.danger }]}>{error}</Text> : null}
     </View>
   );
 }
@@ -121,28 +149,42 @@ export function Badge({ label, bg, fg }: { label: string; bg: string; fg: string
 }
 
 export function ErrorBanner({ message }: { message: string }) {
+  const { colors } = useTheme();
   if (!message) return null;
   return (
-    <View style={styles.errorBanner} accessibilityRole="alert">
-      <Text style={styles.errorBannerText}>{message}</Text>
+    <View
+      style={[
+        styles.banner,
+        { backgroundColor: colors.dangerSoft, borderColor: colors.danger },
+      ]}
+      accessibilityRole="alert"
+    >
+      <Text style={[styles.bannerText, { color: colors.danger }]}>{message}</Text>
     </View>
   );
 }
 
 export function SuccessBanner({ message }: { message: string }) {
+  const { colors } = useTheme();
   if (!message) return null;
   return (
-    <View style={styles.successBanner}>
-      <Text style={styles.successBannerText}>{message}</Text>
+    <View
+      style={[
+        styles.banner,
+        { backgroundColor: colors.successSoft, borderColor: colors.success },
+      ]}
+    >
+      <Text style={[styles.bannerText, { color: colors.success }]}>{message}</Text>
     </View>
   );
 }
 
 export function LoadingView({ label = "Loading..." }: { label?: string }) {
+  const { colors } = useTheme();
   return (
-    <View style={styles.centerState}>
+    <View style={[styles.centerState, { backgroundColor: colors.bg }]}>
       <ActivityIndicator color={colors.primary} size="large" />
-      <Text style={styles.mutedText}>{label}</Text>
+      <Text style={{ color: colors.textMuted, fontSize: 13 }}>{label}</Text>
     </View>
   );
 }
@@ -158,10 +200,11 @@ export function EmptyState({
   actionLabel?: string;
   onAction?: () => void;
 }) {
+  const { colors } = useTheme();
   return (
     <Card style={styles.emptyCard}>
-      <Text style={styles.emptyTitle}>{title}</Text>
-      <Text style={styles.emptyMessage}>{message}</Text>
+      <Text style={[styles.emptyTitle, { color: colors.text }]}>{title}</Text>
+      <Text style={[styles.emptyMessage, { color: colors.textMuted }]}>{message}</Text>
       {actionLabel && onAction ? (
         <Button label={actionLabel} onPress={onAction} compact style={{ marginTop: spacing.md }} />
       ) : null}
@@ -178,17 +221,30 @@ export function SegmentedControl<T extends string>({
   value: T;
   onChange: (next: T) => void;
 }) {
+  const { colors } = useTheme();
   return (
-    <View style={styles.segmentWrap}>
+    <View style={[styles.segmentWrap, { backgroundColor: colors.bgSubtle }]}>
       {options.map((opt) => {
         const active = opt.value === value;
         return (
           <Pressable
             key={opt.value}
             onPress={() => onChange(opt.value)}
-            style={[styles.segmentItem, active && styles.segmentItemActive]}
+            style={[
+              styles.segmentItem,
+              active && [{ backgroundColor: colors.card }, shadow.soft],
+            ]}
           >
-            <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{opt.label}</Text>
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.segmentText,
+                { color: active ? colors.text : colors.textMuted },
+                active && { fontWeight: "700" },
+              ]}
+            >
+              {opt.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -205,6 +261,7 @@ export function ChipRow<T extends string>({
   value: T;
   onChange: (next: T) => void;
 }) {
+  const { colors } = useTheme();
   return (
     <ScrollView
       horizontal
@@ -217,9 +274,22 @@ export function ChipRow<T extends string>({
           <Pressable
             key={opt.value}
             onPress={() => onChange(opt.value)}
-            style={[styles.chip, active && styles.chipActive]}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: active ? colors.primary : colors.card,
+                borderColor: active ? colors.primary : colors.border,
+              },
+            ]}
           >
-            <Text style={[styles.chipText, active && styles.chipTextActive]}>{opt.label}</Text>
+            <Text
+              style={[
+                styles.chipText,
+                { color: active ? colors.white : colors.textSecondary },
+              ]}
+            >
+              {opt.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -238,12 +308,13 @@ export function ScreenHeader({
   subtitle?: string;
   right?: ReactNode;
 }) {
+  const { colors } = useTheme();
   return (
     <View style={styles.header}>
       <View style={{ flex: 1 }}>
-        {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
-        <Text style={styles.headerTitle}>{title}</Text>
-        {subtitle ? <Text style={styles.headerSubtitle}>{subtitle}</Text> : null}
+        {eyebrow ? <Text style={[styles.eyebrow, { color: colors.textMuted }]}>{eyebrow}</Text> : null}
+        <Text style={[styles.headerTitle, { color: colors.text }]}>{title}</Text>
+        {subtitle ? <Text style={[styles.headerSubtitle, { color: colors.textMuted }]}>{subtitle}</Text> : null}
       </View>
       {right}
     </View>
@@ -256,19 +327,14 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
   },
   brandIconSm: { width: 30, height: 30, borderRadius: 9 },
-  brandIconText: { color: colors.primary, fontSize: 20 },
-  brandText: { color: colors.text, fontSize: 20, fontWeight: "800", letterSpacing: -0.6 },
-  brandLight: { color: colors.textMuted, fontWeight: "400" },
+  brandText: { fontSize: 20, fontWeight: "800", letterSpacing: -0.6 },
   card: {
-    backgroundColor: colors.card,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
     padding: spacing.lg,
     ...shadow.soft,
   },
@@ -286,25 +352,17 @@ const styles = StyleSheet.create({
   },
   buttonText: { fontSize: 14, fontWeight: "700" },
   fieldWrap: { marginBottom: spacing.md },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: colors.textSecondary,
-    marginBottom: 6,
-  },
+  fieldLabel: { fontSize: 12, fontWeight: "600", marginBottom: 6 },
   input: {
     minHeight: 46,
     borderWidth: 1,
-    borderColor: colors.borderStrong,
     borderRadius: radius.md,
     paddingHorizontal: 13,
     paddingVertical: 10,
-    backgroundColor: colors.white,
-    color: colors.text,
     fontSize: 14,
   },
   inputMultiline: { minHeight: 86, textAlignVertical: "top" },
-  fieldError: { marginTop: 4, fontSize: 12, color: colors.danger },
+  fieldError: { marginTop: 4, fontSize: 12 },
   badge: {
     alignSelf: "flex-start",
     paddingHorizontal: 10,
@@ -312,32 +370,19 @@ const styles = StyleSheet.create({
     borderRadius: radius.full,
   },
   badgeText: { fontSize: 11, fontWeight: "700" },
-  errorBanner: {
-    backgroundColor: colors.dangerSoft,
+  banner: {
     borderRadius: radius.md,
     padding: spacing.md,
     marginBottom: spacing.md,
     borderWidth: 1,
-    borderColor: "rgba(179,58,50,0.2)",
   },
-  errorBannerText: { color: colors.danger, fontSize: 13, lineHeight: 18 },
-  successBanner: {
-    backgroundColor: colors.successSoft,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    marginBottom: spacing.md,
-    borderWidth: 1,
-    borderColor: "rgba(29,110,67,0.2)",
-  },
-  successBannerText: { color: colors.success, fontSize: 13, lineHeight: 18 },
+  bannerText: { fontSize: 13, lineHeight: 18 },
   centerState: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
-  mutedText: { color: colors.textMuted, fontSize: 13 },
   emptyCard: { alignItems: "center", paddingVertical: 28, gap: 6 },
-  emptyTitle: { fontSize: 15, fontWeight: "700", color: colors.text },
-  emptyMessage: { fontSize: 13, color: colors.textMuted, textAlign: "center", lineHeight: 19 },
+  emptyTitle: { fontSize: 15, fontWeight: "700" },
+  emptyMessage: { fontSize: 13, textAlign: "center", lineHeight: 19 },
   segmentWrap: {
     flexDirection: "row",
-    backgroundColor: colors.bgSubtle,
     borderRadius: radius.md,
     padding: 4,
     gap: 4,
@@ -345,25 +390,20 @@ const styles = StyleSheet.create({
   segmentItem: {
     flex: 1,
     paddingVertical: 9,
+    paddingHorizontal: 4,
     borderRadius: radius.sm,
     alignItems: "center",
     justifyContent: "center",
   },
-  segmentItemActive: { backgroundColor: colors.white, ...shadow.soft },
-  segmentText: { fontSize: 13, fontWeight: "600", color: colors.textMuted },
-  segmentTextActive: { color: colors.text, fontWeight: "700" },
+  segmentText: { fontSize: 12, fontWeight: "600" },
   chipRow: { gap: 8, paddingVertical: 2 },
   chip: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 13,
     paddingVertical: 7,
     borderRadius: radius.full,
-    backgroundColor: colors.white,
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  chipText: { fontSize: 12, fontWeight: "600", color: colors.textSecondary },
-  chipTextActive: { color: colors.white },
+  chipText: { fontSize: 12, fontWeight: "600" },
   header: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -375,15 +415,9 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "700",
     letterSpacing: 1.3,
-    color: colors.textMuted,
     textTransform: "uppercase",
     marginBottom: 4,
   },
-  headerTitle: {
-    fontSize: 26,
-    fontWeight: "800",
-    letterSpacing: -0.7,
-    color: colors.text,
-  },
-  headerSubtitle: { fontSize: 13, color: colors.textMuted, marginTop: 3 },
+  headerTitle: { fontSize: 26, fontWeight: "800", letterSpacing: -0.7 },
+  headerSubtitle: { fontSize: 13, marginTop: 3 },
 });

@@ -1,10 +1,11 @@
 import { Redirect, Tabs } from "expo-router";
-import { Home, ShoppingBag, Sprout, ClipboardList, User } from "lucide-react-native";
+import { ClipboardList, Home, ShoppingBag, Sprout, User } from "lucide-react-native";
 import { useAuth } from "../../src/auth-context";
-import { colors } from "../../src/theme";
+import { useTheme } from "../../src/theme-context";
 
 export default function TabsLayout() {
   const { profile, loading } = useAuth();
+  const { colors } = useTheme();
 
   if (!loading && !profile) {
     return <Redirect href="/(auth)/login" />;
@@ -17,7 +18,7 @@ export default function TabsLayout() {
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.textMuted,
         tabBarStyle: {
-          backgroundColor: colors.white,
+          backgroundColor: colors.card,
           borderTopColor: colors.border,
           height: 62,
           paddingBottom: 8,
@@ -39,7 +40,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="farms"
         options={{
-          title: "Farms",
+          title: "Operations",
           tabBarIcon: ({ color, size }) => <Sprout color={color} size={size - 2} />,
         }}
       />
@@ -60,7 +61,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="profile"
         options={{
-          title: "Profile",
+          title: "Settings",
           tabBarIcon: ({ color, size }) => <User color={color} size={size - 2} />,
         }}
       />

@@ -14,9 +14,11 @@ import {
   SegmentedControl,
 } from "../../src/components/ui";
 import { formatDateTime, formatINR, humanize, orderStatusTone } from "../../src/format";
-import { colors, spacing } from "../../src/theme";
+import { spacing } from "../../src/theme";
+import { useTheme } from "../../src/theme-context";
 
 export default function OrdersTab() {
+  const { colors } = useTheme();
   const [role, setRole] = useState<"buyer" | "seller">("buyer");
   const ordersQuery = useQuery({
     queryKey: ["orders", role],
@@ -26,7 +28,7 @@ export default function OrdersTab() {
   const orders = ordersQuery.data ?? [];
 
   return (
-    <SafeAreaView style={styles.safe} edges={["top"]}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={["top"]}>
       <ScrollView
         contentContainerStyle={styles.scroll}
         refreshControl={
@@ -40,7 +42,7 @@ export default function OrdersTab() {
         <ScreenHeader
           eyebrow="TRANSACTIONS"
           title="Orders"
-          subtitle="Track approvals, fulfillment, and UPI payments."
+          subtitle="Track approvals, fulfillment & UPI payments."
         />
 
         <View style={{ marginBottom: spacing.lg }}>
@@ -69,19 +71,17 @@ export default function OrdersTab() {
           />
         ) : (
           orders.map((order) => {
-            const tone = orderStatusTone(order.status);
-            const payTone = orderStatusTone(order.payment_status);
+            const tone = orderStatusTone(order.status, colors);
+            const payTone = orderStatusTone(order.payment_status, colors);
             return (
-              <Pressable
-                key={order.id}
-                onPress={() => router.push(`/orders/${order.id}`)}
-                style={{ marginBottom: spacing.sm }}
-              >
-                <Card style={styles.card}>
+              <Pressable key={order.id} onPress={() => router.push(`/orders/${order.id}`)} style={{ marginBottom: spacing.sm }}>
+                <Card style={{ gap: 8 }}>
                   <View style={styles.topRow}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.title}>{order.listing_title}</Text>
-                      <Text style={styles.meta}>
+                      <Text style={{ fontSize: 16, fontWeight: "700", color: colors.text }}>
+                        {order.listing_title}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 2 }}>
                         {role === "buyer" ? `Seller: ${order.seller_name}` : `Buyer: ${order.buyer_name}`}
                       </Text>
                     </View>
@@ -89,10 +89,10 @@ export default function OrdersTab() {
                   </View>
 
                   <View style={styles.amountRow}>
-                    <Text style={styles.qty}>
+                    <Text style={{ fontSize: 13, fontWeight: "600", color: colors.textSecondary }}>
                       {order.quantity} {order.listing_unit}
                     </Text>
-                    <Text style={styles.amount}>
+                    <Text style={{ fontSize: 17, fontWeight: "800", color: colors.primary }}>
                       {formatINR(order.final_payable_amount || order.total_price)}
                     </Text>
                   </View>
@@ -105,7 +105,7 @@ export default function OrdersTab() {
                       fg={payTone.fg}
                     />
                   </View>
-                  <Text style={styles.date}>{formatDateTime(order.created_at)}</Text>
+                  <Text style={{ fontSize: 11, color: colors.textLight }}>{formatDateTime(order.created_at)}</Text>
                 </Card>
               </Pressable>
             );
@@ -117,15 +117,8 @@ export default function OrdersTab() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
   scroll: { padding: spacing.lg, paddingBottom: 32 },
-  card: { gap: 8 },
   topRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
-  title: { fontSize: 16, fontWeight: "700", color: colors.text },
-  meta: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
   amountRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  qty: { fontSize: 13, fontWeight: "600", color: colors.textSecondary },
-  amount: { fontSize: 17, fontWeight: "800", color: colors.primary },
   tagRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  date: { fontSize: 11, color: colors.textLight },
 });

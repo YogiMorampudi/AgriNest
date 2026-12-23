@@ -15,7 +15,7 @@ export interface PaginatedResponse<T> {
 }
 
 export interface Farm {
-  id: number;
+  id: string;
   owner_id: number;
   can_manage: boolean;
   name: string;
@@ -40,9 +40,87 @@ export interface FarmPayload {
   irrigation_type?: string;
 }
 
-export interface Crop {
+export interface FarmMember {
   id: number;
-  farm: number;
+  farm: string;
+  user_email: string;
+  full_name: string;
+  role: string;
+  is_owner: boolean;
+  created_at: string;
+}
+
+export interface FarmActivity {
+  id: string;
+  farm: string;
+  farm_name: string;
+  crop: string | null;
+  crop_name: string;
+  activity_type: string;
+  activity_type_label: string;
+  title: string;
+  description: string;
+  performed_on: string;
+  quantity: string | null;
+  unit: string;
+  cost: string | null;
+  has_attachment: boolean;
+  created_by_name: string;
+  can_edit: boolean;
+  can_delete: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FarmActivityPayload {
+  farm: string;
+  crop?: string | null;
+  activity_type: string;
+  title: string;
+  description?: string;
+  performed_on: string;
+  quantity?: string | null;
+  unit?: string;
+  cost?: string | null;
+}
+
+export interface FarmSummary {
+  farm_count: number;
+  total_acres: string;
+  allocated_acres: string;
+  unallocated_acres: string;
+  primary_farm_name: string;
+  crop_count: number;
+  active_crop_count: number;
+  total_plants: number;
+  status_counts: Record<string, number>;
+  monthly_activity_trend: { label: string; activities: number; cost: number }[];
+  recent_activities: {
+    id: string;
+    title: string;
+    farm_name: string;
+    crop_name: string;
+    activity_type: string;
+    activity_type_label: string;
+    performed_on: string;
+    cost: string | null;
+  }[];
+  upcoming_harvests: {
+    id: string;
+    name: string;
+    variety: string;
+    farm_name: string;
+    growth_stage_label: string;
+    expected_harvest_on: string;
+    area_acres: string;
+  }[];
+  total_activity_cost?: string;
+  activity_count?: number;
+}
+
+export interface Crop {
+  id: string;
+  farm: string;
   farm_name: string;
   can_manage: boolean;
   name: string;
@@ -64,7 +142,7 @@ export interface Crop {
 }
 
 export interface CropPayload {
-  farm: number;
+  farm: string;
   name: string;
   category?: string;
   variety?: string;
@@ -76,15 +154,66 @@ export interface CropPayload {
   notes?: string;
 }
 
+export interface InventoryItem {
+  id: string;
+  farm: string;
+  farm_name: string;
+  name: string;
+  category: string;
+  category_label: string;
+  sku: string;
+  quantity: string;
+  unit: string;
+  reorder_level: string;
+  purchase_price: string | null;
+  total_value: string;
+  supplier: string;
+  expiry_date: string | null;
+  expiry_status: "none" | "ok" | "expiring_soon" | "expired" | string;
+  is_low_stock: boolean;
+  storage_location: string;
+  notes: string;
+  can_manage: boolean;
+  can_delete: boolean;
+  transaction_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InventoryItemPayload {
+  farm: string;
+  name: string;
+  category: string;
+  sku?: string;
+  quantity: string;
+  unit: string;
+  reorder_level?: string;
+  purchase_price?: string | null;
+  supplier?: string;
+  expiry_date?: string | null;
+  storage_location?: string;
+  notes?: string;
+}
+
+export interface InventoryReport {
+  total_items?: number;
+  low_stock_count?: number;
+  expired_count?: number;
+  expiring_soon_count?: number;
+  total_stock_value?: string;
+  categories?: { category: string; label: string; count: number; total_value?: string }[];
+  [key: string]: unknown;
+}
+
 export interface ProduceListing {
   id: string;
   seller_id: number;
   seller_name: string;
   is_owner: boolean;
   is_saved: boolean;
-  farm: number | null;
+  farm: string | null;
   farm_name: string;
-  crop: number | null;
+  crop: string | null;
   crop_name: string;
   title: string;
   category: string;
@@ -123,8 +252,8 @@ export interface ProduceListingPayload {
   location_name?: string;
   district?: string;
   state?: string;
-  farm?: number | null;
-  crop?: number | null;
+  farm?: string | null;
+  crop?: string | null;
 }
 
 export interface ListingContact {
