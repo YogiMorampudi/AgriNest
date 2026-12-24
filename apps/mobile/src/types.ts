@@ -5,6 +5,8 @@ export interface MobileProfile {
   email_verified: boolean;
   mobile_number?: string;
   country?: string;
+  state?: string;
+  account_type?: "farmer" | "farm_manager" | "agricultural_business" | string;
 }
 
 export interface PaginatedResponse<T> {

@@ -1,26 +1,43 @@
-import { Link, useLocalSearchParams } from "expo-router";
+import { Link, router, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { resendVerificationMobile, verifyEmailMobile } from "../../src/auth";
 import { BrandMark, Button, Card, ErrorBanner, SuccessBanner, TextField } from "../../src/components/ui";
-import { colors, spacing } from "../../src/theme";
+import { spacing } from "../../src/theme";
+import { useTheme } from "../../src/theme-context";
+
+function extractToken(raw: string): string {
+  const trimmed = raw.trim();
+  const idx = trimmed.indexOf("token=");
+  if (idx === -1) return trimmed;
+  const after = trimmed.slice(idx + 6).split("&")[0];
+  return decodeURIComponent(after);
+}
 
 export default function VerifyEmailScreen() {
+  const { colors } = useTheme();
   const params = useLocalSearchParams<{ email?: string; token?: string }>();
   const [token, setToken] = useState(params.token ?? "");
   const [email, setEmail] = useState(params.email ?? "");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [verified, setVerified] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function handleVerify() {
+    const extracted = extractToken(token);
+    if (!extracted) {
+      setError("Paste the verification token or link from your email.");
+      return;
+    }
     setBusy(true);
     setError("");
     setSuccess("");
     try {
-      const res = await verifyEmailMobile(token);
+      const res = await verifyEmailMobile(extracted);
       setSuccess(res.detail);
+      setVerified(true);
       setToken("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to verify email.");
@@ -30,6 +47,10 @@ export default function VerifyEmailScreen() {
   }
 
   async function handleResend() {
+    if (!email.trim() || !email.includes("@")) {
+      setError("Enter a valid email address.");
+      return;
+    }
     setBusy(true);
     setError("");
     setSuccess("");
@@ -44,7 +65,7 @@ export default function VerifyEmailScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={[styles.safe, { backgroundColor: colors.bg }]}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -52,49 +73,58 @@ export default function VerifyEmailScreen() {
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <Card style={styles.card}>
             <BrandMark />
-            <Text style={styles.eyebrow}>EMAIL VERIFICATION</Text>
-            <Text style={styles.heading}>Verify your email</Text>
-            <Text style={styles.description}>
-              Paste the verification token from your email, or request a new verification link below.
+            <Text style={[styles.eyebrow, { color: colors.textMuted }]}>EMAIL VERIFICATION</Text>
+            <Text style={[styles.heading, { color: colors.text }]}>Verify your email</Text>
+            <Text style={[styles.description, { color: colors.textMuted }]}>
+              Paste the verification link or token from your email, or request a new verification link below.
             </Text>
 
             <ErrorBanner message={error} />
             <SuccessBanner message={success} />
 
-            <TextField
-              label="Verification token"
-              value={token}
-              onChangeText={setToken}
-              autoCapitalize="none"
-              placeholder="Paste token here"
-            />
-            <Button
-              label="Verify email"
-              onPress={() => void handleVerify()}
-              loading={busy}
-              disabled={!token.trim()}
-            />
+            {verified ? (
+              <Button
+                label="Continue to sign in"
+                onPress={() => router.replace("/(auth)/login")}
+              />
+            ) : (
+              <>
+                <TextField
+                  label="Verification link or token"
+                  value={token}
+                  onChangeText={setToken}
+                  autoCapitalize="none"
+                  placeholder="Paste link or token here"
+                />
+                <Button
+                  label="Verify email"
+                  onPress={() => void handleVerify()}
+                  loading={busy}
+                  disabled={!token.trim()}
+                />
 
-            <View style={styles.divider} />
+                <View style={[styles.divider, { backgroundColor: colors.border }]} />
 
-            <TextField
-              label="Need a new link? Enter your email"
-              value={email}
-              onChangeText={setEmail}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              placeholder="you@yourfarm.com"
-            />
-            <Button
-              label="Resend verification email"
-              variant="secondary"
-              onPress={() => void handleResend()}
-              loading={busy}
-              disabled={!email.trim()}
-            />
+                <TextField
+                  label="Need a new link? Enter your email"
+                  value={email}
+                  onChangeText={setEmail}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  placeholder="you@yourfarm.com"
+                />
+                <Button
+                  label="Resend verification email"
+                  variant="secondary"
+                  onPress={() => void handleResend()}
+                  loading={busy}
+                  disabled={!email.trim()}
+                />
+              </>
+            )}
 
             <View style={styles.footerRow}>
-              <Link href="/(auth)/login" style={styles.footerLink}>
+              <Link href="/(auth)/login" style={{ color: colors.primary, fontSize: 13, fontWeight: "700" }}>
                 ← Back to sign in
               </Link>
             </View>
@@ -106,19 +136,17 @@ export default function VerifyEmailScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
+  safe: { flex: 1 },
   scroll: { flexGrow: 1, justifyContent: "center", padding: spacing.xl },
   card: { padding: spacing.xxl },
   eyebrow: {
     marginTop: spacing.xl,
-    color: colors.textMuted,
     fontSize: 10,
     fontWeight: "700",
     letterSpacing: 1.4,
   },
   heading: {
     marginTop: 8,
-    color: colors.text,
     fontSize: 24,
     fontWeight: "800",
     letterSpacing: -0.6,
@@ -126,11 +154,9 @@ const styles = StyleSheet.create({
   description: {
     marginTop: 6,
     marginBottom: spacing.xl,
-    color: colors.textMuted,
     fontSize: 13,
     lineHeight: 20,
   },
-  divider: { height: 1, backgroundColor: colors.border, marginVertical: spacing.xl },
+  divider: { height: 1, marginVertical: spacing.xl },
   footerRow: { alignItems: "center", marginTop: spacing.xl },
-  footerLink: { color: colors.primary, fontSize: 13, fontWeight: "700" },
 });

@@ -3,10 +3,23 @@ import type { MobileProfile } from "./types";
 
 export type { MobileProfile };
 
+export type AccountType = "farmer" | "farm_manager" | "agricultural_business";
+
 interface SessionResponse {
   access: string;
   refresh: string;
   user?: MobileProfile;
+}
+
+export class AuthApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly fields: Record<string, string[]> = {},
+  ) {
+    super(message);
+    this.name = "AuthApiError";
+  }
 }
 
 export const apiBase = (process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
@@ -15,24 +28,91 @@ let accessToken: string | null = null;
 let csrfToken: string | null = null;
 let csrfPromise: Promise<string> | null = null;
 let refreshPromise: Promise<boolean> | null = null;
+let sessionExpiredHandler: (() => void) | null = null;
 
-function extractErrorMessage(data: unknown, fallback: string): string {
-  if (!data || typeof data !== "object") return fallback;
-  const obj = data as Record<string, unknown>;
-  if (typeof obj.detail === "string" && obj.detail.trim()) return obj.detail;
-  for (const [, value] of Object.entries(obj)) {
-    if (Array.isArray(value) && typeof value[0] === "string") return value[0];
-    if (typeof value === "string" && value.trim()) return value;
-  }
-  return fallback;
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  sessionExpiredHandler = handler;
 }
 
-async function csrfHeader() {
-  if (csrfToken) return csrfToken;
+export function normalizeMobileNumber(raw: string): string {
+  return raw.replace(/[\s\-()]/g, "").trim();
+}
+
+export function isValidMobileNumber(raw: string): boolean {
+  return /^\+?[1-9]\d{7,14}$/.test(normalizeMobileNumber(raw));
+}
+
+export interface PasswordChecks {
+  minLength: boolean;
+  lowercase: boolean;
+  uppercase: boolean;
+  number: boolean;
+  symbol: boolean;
+  valid: boolean;
+}
+
+export function checkPasswordStrength(password: string): PasswordChecks {
+  const minLength = password.length >= 12;
+  const lowercase = /[a-z]/.test(password);
+  const uppercase = /[A-Z]/.test(password);
+  const number = /\d/.test(password);
+  const symbol = /[^A-Za-z0-9]/.test(password);
+  return {
+    minLength,
+    lowercase,
+    uppercase,
+    number,
+    symbol,
+    valid: minLength && lowercase && uppercase && number && symbol,
+  };
+}
+
+function parseErrors(
+  data: unknown,
+  fallback: string,
+): { message: string; fields: Record<string, string[]> } {
+  if (!data || typeof data !== "object") {
+    return { message: fallback, fields: {} };
+  }
+  const obj = data as Record<string, unknown>;
+  const fields: Record<string, string[]> = {};
+  let firstFieldMessage = "";
+
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === "detail") continue;
+    if (Array.isArray(value)) {
+      const msgs = value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+      if (msgs.length) {
+        fields[key] = msgs;
+        if (!firstFieldMessage) firstFieldMessage = msgs[0];
+      }
+    } else if (typeof value === "string" && value.trim()) {
+      fields[key] = [value.trim()];
+      if (!firstFieldMessage) firstFieldMessage = value.trim();
+    }
+  }
+
+  const detail = typeof obj.detail === "string" && obj.detail.trim() ? obj.detail.trim() : "";
+  return {
+    message: detail || firstFieldMessage || fallback,
+    fields,
+  };
+}
+
+async function csrfHeader(forceRefresh = false): Promise<string> {
+  if (csrfToken && !forceRefresh) return csrfToken;
+  if (forceRefresh) csrfToken = null;
   if (!csrfPromise) {
     csrfPromise = (async () => {
-      const response = await fetch(`${apiBase}/api/v1/auth/csrf/`, { credentials: "include" });
-      if (!response.ok) throw new Error("Unable to start a secure session.");
+      let response: Response;
+      try {
+        response = await fetch(`${apiBase}/api/v1/auth/csrf/`, { credentials: "include" });
+      } catch {
+        throw new AuthApiError("Unable to reach the AgriNest server. Check your connection.", 0);
+      }
+      if (!response.ok) {
+        throw new AuthApiError("Unable to start a secure session.", response.status);
+      }
       const payload = (await response.json()) as { csrfToken: string };
       csrfToken = payload.csrfToken;
       return csrfToken;
@@ -47,27 +127,48 @@ async function send<T>(
   path: string,
   init: RequestInit = {},
   authenticated = true,
+  csrfRetry = true,
 ): Promise<{ response: Response; data: T | null }> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has("Content-Type")) {
+  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+  if (init.body && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (authenticated && accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  if (authenticated && accessToken) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
+  }
   const method = (init.method ?? "GET").toUpperCase();
-  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+  const needsCsrf = !["GET", "HEAD", "OPTIONS"].includes(method);
+  if (needsCsrf) {
     headers.set("X-CSRFToken", await csrfHeader());
   }
-  const response = await fetch(`${apiBase}${path}`, {
-    ...init,
-    method,
-    headers,
-    credentials: "include",
-  });
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${path}`, {
+      ...init,
+      method,
+      headers,
+      credentials: "include",
+    });
+  } catch {
+    throw new AuthApiError("Network request failed. Check your connection and server URL.", 0);
+  }
+
   const data = response.status === 204 ? null : await response.json().catch(() => null);
+
+  if (response.status === 403 && needsCsrf && csrfRetry) {
+    const detail = (data as { detail?: string } | null)?.detail ?? "";
+    if (detail.toLowerCase().includes("csrf")) {
+      await csrfHeader(true);
+      return send<T>(path, init, authenticated, false);
+    }
+  }
+
   return { response, data };
 }
 
-async function refreshAccess() {
+async function refreshAccess(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
       const refresh = await SecureStore.getItemAsync(refreshKey);
@@ -103,29 +204,40 @@ async function refreshAccess() {
 
 export async function mobileRequest<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
   const first = await send<T>(path, init);
-  if (first.response.status === 401 && retry && accessToken) {
-    if (await refreshAccess()) return mobileRequest<T>(path, init, false);
-    throw new Error("Your session expired. Please sign in again.");
+  if (first.response.status === 401 && retry) {
+    if (await refreshAccess()) {
+      return mobileRequest<T>(path, init, false);
+    }
+    sessionExpiredHandler?.();
+    throw new AuthApiError("Your session expired. Please sign in again.", 401);
   }
   if (!first.response.ok) {
-    throw new Error(extractErrorMessage(first.data, "The request could not be completed."));
+    const parsed = parseErrors(first.data, "The request could not be completed.");
+    throw new AuthApiError(parsed.message, first.response.status, parsed.fields);
   }
   return first.data as T;
 }
 
 export async function signInMobile(email: string, password: string): Promise<MobileProfile> {
   accessToken = null;
+  csrfToken = null;
   await SecureStore.deleteItemAsync(refreshKey);
   const { response, data } = await send<SessionResponse>(
     "/api/v1/auth/login/",
     {
       method: "POST",
-      body: JSON.stringify({ email, password, remember_me: true, client_type: "mobile" }),
+      body: JSON.stringify({
+        email: email.trim().toLowerCase(),
+        password,
+        remember_me: true,
+        client_type: "mobile",
+      }),
     },
     false,
   );
   if (!response.ok || !data?.access || !data.refresh || !data.user) {
-    throw new Error(extractErrorMessage(data, "Unable to sign in."));
+    const parsed = parseErrors(data, "Unable to sign in.");
+    throw new AuthApiError(parsed.message, response.status, parsed.fields);
   }
   await SecureStore.setItemAsync(refreshKey, data.refresh);
   accessToken = data.access;
@@ -135,8 +247,13 @@ export async function signInMobile(email: string, password: string): Promise<Mob
 export async function registerMobile(input: {
   full_name: string;
   email: string;
+  mobile_number: string;
   password: string;
-  password_confirm?: string;
+  password_confirmation: string;
+  country: string;
+  state: string;
+  account_type: AccountType;
+  terms_accepted: boolean;
 }): Promise<{ detail: string }> {
   const { response, data } = await send<{ detail?: string }>(
     "/api/v1/auth/register/",
@@ -145,16 +262,22 @@ export async function registerMobile(input: {
       body: JSON.stringify({
         full_name: input.full_name.trim(),
         email: input.email.trim().toLowerCase(),
+        mobile_number: normalizeMobileNumber(input.mobile_number),
         password: input.password,
-        password_confirm: input.password_confirm ?? input.password,
+        password_confirmation: input.password_confirmation,
+        country: input.country.trim(),
+        state: input.state.trim(),
+        account_type: input.account_type,
+        terms_accepted: input.terms_accepted,
       }),
     },
     false,
   );
   if (!response.ok) {
-    throw new Error(extractErrorMessage(data, "Unable to create account."));
+    const parsed = parseErrors(data, "Unable to create account.");
+    throw new AuthApiError(parsed.message, response.status, parsed.fields);
   }
-  return { detail: data?.detail ?? "Account created. Please check your email to verify." };
+  return { detail: data?.detail ?? "Account created. Check your email for a verification link." };
 }
 
 export async function verifyEmailMobile(token: string): Promise<{ detail: string }> {
@@ -167,7 +290,8 @@ export async function verifyEmailMobile(token: string): Promise<{ detail: string
     false,
   );
   if (!response.ok) {
-    throw new Error(extractErrorMessage(data, "Unable to verify email."));
+    const parsed = parseErrors(data, "Unable to verify email.");
+    throw new AuthApiError(parsed.message, response.status, parsed.fields);
   }
   return { detail: data?.detail ?? "Email verified. You can now sign in." };
 }
@@ -182,9 +306,10 @@ export async function resendVerificationMobile(email: string): Promise<{ detail:
     false,
   );
   if (!response.ok) {
-    throw new Error(extractErrorMessage(data, "Unable to resend verification email."));
+    const parsed = parseErrors(data, "Unable to resend verification email.");
+    throw new AuthApiError(parsed.message, response.status, parsed.fields);
   }
-  return { detail: data?.detail ?? "If eligible, a verification link has been sent." };
+  return { detail: data?.detail ?? "If an account needs verification, a new link has been sent." };
 }
 
 export async function forgotPasswordMobile(email: string): Promise<{ detail: string }> {
@@ -197,42 +322,56 @@ export async function forgotPasswordMobile(email: string): Promise<{ detail: str
     false,
   );
   if (!response.ok) {
-    throw new Error(extractErrorMessage(data, "Unable to request password reset."));
+    const parsed = parseErrors(data, "Unable to request password reset.");
+    throw new AuthApiError(parsed.message, response.status, parsed.fields);
   }
-  return { detail: data?.detail ?? "If an account exists, a reset link has been sent." };
+  return {
+    detail:
+      data?.detail ??
+      "If an account exists for that email, password reset instructions have been sent.",
+  };
 }
 
 export async function resetPasswordMobile(input: {
+  uid: string;
   token: string;
   password: string;
-  password_confirm?: string;
+  password_confirmation: string;
 }): Promise<{ detail: string }> {
   const { response, data } = await send<{ detail?: string }>(
     "/api/v1/auth/reset-password/",
     {
       method: "POST",
       body: JSON.stringify({
+        uid: input.uid.trim(),
         token: input.token.trim(),
         password: input.password,
-        password_confirm: input.password_confirm ?? input.password,
+        password_confirmation: input.password_confirmation,
       }),
     },
     false,
   );
   if (!response.ok) {
-    throw new Error(extractErrorMessage(data, "Unable to reset password."));
+    const parsed = parseErrors(data, "Unable to reset password.");
+    throw new AuthApiError(parsed.message, response.status, parsed.fields);
   }
-  return { detail: data?.detail ?? "Password updated. You can now sign in." };
+  return { detail: data?.detail ?? "Password reset complete. Sign in with your new password." };
 }
 
 export async function updateProfileMobile(input: {
   full_name?: string;
   mobile_number?: string;
   country?: string;
+  state?: string;
 }): Promise<MobileProfile> {
   return mobileRequest<MobileProfile>("/api/v1/auth/me/", {
     method: "PATCH",
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      ...input,
+      ...(input.mobile_number !== undefined
+        ? { mobile_number: normalizeMobileNumber(input.mobile_number) }
+        : {}),
+    }),
   });
 }
 

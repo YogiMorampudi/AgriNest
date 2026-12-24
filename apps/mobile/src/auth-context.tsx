@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { restoreMobileSession, signOutMobile } from "./auth";
+import { restoreMobileSession, setSessionExpiredHandler, signOutMobile } from "./auth";
 import type { MobileProfile } from "./types";
 
 interface AuthContextValue {
@@ -23,6 +23,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       setProfile(null);
     }
+  }, []);
+
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      setProfile(null);
+    });
+    return () => {
+      setSessionExpiredHandler(null);
+    };
   }, []);
 
   useEffect(() => {
