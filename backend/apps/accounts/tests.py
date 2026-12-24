@@ -100,6 +100,41 @@ class AuthenticationApiTests(TestCase):
         new_token = OutstandingToken.objects.get(jti=UntypedToken(new_refresh)["jti"])
         self.assertTrue(BlacklistedToken.objects.filter(token=new_token).exists())
 
+    def test_mobile_client_jwt_login_refresh_rotation_and_logout(self):
+        self.register(email="mobilefarmer@example.com")
+        self.verify_email(mail.outbox[0])
+
+        login = self.client.post(
+            "/api/v1/auth/login/",
+            {"email": "mobilefarmer@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertIn("access", login.data)
+        self.assertIn("refresh", login.data)
+        self.assertIn("user", login.data)
+        old_refresh = login.data["refresh"]
+
+        refreshed = self.client.post(
+            "/api/v1/auth/refresh/",
+            {"client_type": "mobile", "refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(refreshed.status_code, 200)
+        new_refresh = refreshed.data["refresh"]
+        self.assertNotEqual(new_refresh, old_refresh)
+        old_token = OutstandingToken.objects.get(jti=UntypedToken(old_refresh)["jti"])
+        self.assertTrue(BlacklistedToken.objects.filter(token=old_token).exists())
+
+        logout = self.client.post(
+            "/api/v1/auth/logout/",
+            {"client_type": "mobile", "refresh": new_refresh},
+            format="json",
+        )
+        self.assertEqual(logout.status_code, 204)
+        new_token = OutstandingToken.objects.get(jti=UntypedToken(new_refresh)["jti"])
+        self.assertTrue(BlacklistedToken.objects.filter(token=new_token).exists())
+
     def test_invalid_credentials_and_unverified_email_are_rejected(self):
         self.register()
         unverified = self.login()
@@ -303,3 +338,409 @@ class AuthenticationApiTests(TestCase):
             )):
                 with self.assertRaises(EmailDeliveryError):
                     send_account_email("Verify", "Body", "user@example.com")
+
+    def test_in_app_account_deletion_authorization_anonymization_and_isolation(self):
+        from decimal import Decimal
+        from apps.farms.models import Farm, FarmMembership
+        from apps.marketplace.models import (
+            DevicePushToken,
+            ListingEnquiry,
+            MarketplaceNotification,
+            ProduceListing,
+            ProduceOrder,
+            SavedListing,
+        )
+
+        # Unauthenticated deletion rejected
+        self.assertEqual(
+            self.client.post("/api/v1/auth/delete-account/", {"password": "x", "confirmation": "DELETE"}, format="json").status_code,
+            401,
+        )
+
+        # Provision buyer, seller, and unrelated teammate
+        self.register(email="buyer_del@example.com")
+        self.verify_email(mail.outbox[-1])
+        self.register(email="seller_del@example.com")
+        self.verify_email(mail.outbox[-1])
+        self.register(email="other_del@example.com")
+        self.verify_email(mail.outbox[-1])
+
+        buyer = User.objects.get(email="buyer_del@example.com")
+        seller = User.objects.get(email="seller_del@example.com")
+        other = User.objects.get(email="other_del@example.com")
+
+        seller_farm = Farm.objects.create(
+            owner=seller,
+            name="Seller Orchard",
+            location="Vijayawada",
+            land_area_acres=Decimal("4.00"),
+        )
+        buyer_solo_farm = Farm.objects.create(
+            owner=buyer,
+            name="Buyer Home Plot",
+            location="Guntur",
+            land_area_acres=Decimal("1.50"),
+        )
+        FarmMembership.objects.create(farm=seller_farm, user=buyer, role=FarmMembership.Role.FARM_WORKER)
+
+        listing = ProduceListing.objects.create(
+            seller=seller,
+            farm=seller_farm,
+            title="Fresh Mangoes",
+            price_per_unit=Decimal("80.00"),
+            unit="kg",
+            quantity_available=Decimal("25.00"),
+            location_name="Vijayawada",
+        )
+        SavedListing.objects.create(user=buyer, listing=listing)
+        ListingEnquiry.objects.create(listing=listing, sender=buyer, recipient=seller, message="Available?")
+        DevicePushToken.objects.create(user=buyer, token="ExponentPushToken[buyer-del-1]", platform="android")
+
+        paid_order = ProduceOrder.objects.create(
+            listing=listing,
+            buyer=buyer,
+            seller=seller,
+            quantity=Decimal("2.00"),
+            unit_price=Decimal("80.00"),
+            total_price=Decimal("160.00"),
+            final_payable_amount=Decimal("160.00"),
+            status=ProduceOrder.Status.ACCEPTED,
+            payment_status=ProduceOrder.PaymentStatus.PAID,
+            delivery_location="123 Buyer Street",
+            contact_phone="+14155550123",
+            notes="Gate code 44",
+        )
+        pending_order = ProduceOrder.objects.create(
+            listing=listing,
+            buyer=buyer,
+            seller=seller,
+            quantity=Decimal("1.00"),
+            unit_price=Decimal("80.00"),
+            total_price=Decimal("80.00"),
+            final_payable_amount=Decimal("80.00"),
+            status=ProduceOrder.Status.PENDING,
+            delivery_location="123 Buyer Street",
+            contact_phone="+14155550123",
+        )
+        MarketplaceNotification.objects.create(recipient=buyer, order=paid_order, title="Accepted", message="Accepted")
+
+        # Sign in as buyer (mobile tokens)
+        buyer_login = self.client.post(
+            "/api/v1/auth/login/",
+            {"email": "buyer_del@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+        )
+        self.assertEqual(buyer_login.status_code, 200)
+        buyer_access = buyer_login.data["access"]
+        buyer_refresh = buyer_login.data["refresh"]
+
+        # Unrelated user deleting themselves NEVER affects buyer or seller
+        other_login = self.client.post(
+            "/api/v1/auth/login/",
+            {"email": "other_del@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {other_login.data['access']}")
+        other_del = self.client.post(
+            "/api/v1/auth/delete-account/",
+            {"password": "Field!Harvest2026", "confirmation": "DELETE", "user_id": seller.pk},
+            format="json",
+        )
+        self.assertEqual(other_del.status_code, 200)
+        seller.refresh_from_db()
+        buyer.refresh_from_db()
+        self.assertTrue(seller.is_active)
+        self.assertTrue(buyer.is_active)
+
+        # Wrong password & wrong confirmation rejected for buyer
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {buyer_access}")
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/delete-account/",
+                {"password": "WrongPassword!99", "confirmation": "DELETE"},
+                format="json",
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/delete-account/",
+                {"password": "Field!Harvest2026", "confirmation": "CANCEL"},
+                format="json",
+            ).status_code,
+            400,
+        )
+
+        # Valid in-app deletion succeeds and anonymizes personal data while keeping seller order history
+        deleted = self.client.post(
+            "/api/v1/auth/delete-account/",
+            {"password": "Field!Harvest2026", "confirmation": "DELETE"},
+            format="json",
+        )
+        self.assertEqual(deleted.status_code, 200)
+        self.assertNotIn("buyer_del@example.com", str(deleted.data))
+
+        buyer.refresh_from_db()
+        buyer_profile = AccountProfile.objects.get(user=buyer)
+        self.assertFalse(buyer.is_active)
+        self.assertFalse(buyer.has_usable_password())
+        self.assertTrue(buyer.email.endswith("@deleted.agrinest.invalid"))
+        self.assertEqual(buyer_profile.full_name, "Deleted Account")
+        self.assertEqual(buyer_profile.mobile_number, "")
+        self.assertEqual(buyer_profile.country, "")
+        self.assertEqual(buyer_profile.state, "")
+        self.assertFalse(Farm.objects.filter(pk=buyer_solo_farm.pk).exists())
+        self.assertFalse(FarmMembership.objects.filter(user=buyer).exists())
+        self.assertFalse(SavedListing.objects.filter(user=buyer).exists())
+        self.assertFalse(ListingEnquiry.objects.filter(sender=buyer).exists())
+        self.assertFalse(DevicePushToken.objects.filter(user=buyer).exists())
+        self.assertFalse(MarketplaceNotification.objects.filter(recipient=buyer).exists())
+
+        # Old JWT access & refresh tokens are rejected
+        self.assertEqual(self.client.get("/api/v1/auth/me/").status_code, 401)
+        self.client.credentials()
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/refresh/",
+                {"client_type": "mobile", "refresh": buyer_refresh},
+                format="json",
+            ).status_code,
+            401,
+        )
+
+        # Counterparty (seller) still sees paid order intact with anonymized buyer PII
+        paid_order.refresh_from_db()
+        pending_order.refresh_from_db()
+        self.assertEqual(paid_order.status, ProduceOrder.Status.ACCEPTED)
+        self.assertEqual(paid_order.total_price, Decimal("160.00"))
+        self.assertEqual(paid_order.delivery_location, "")
+        self.assertEqual(paid_order.contact_phone, "")
+        self.assertEqual(paid_order.notes, "")
+        self.assertEqual(pending_order.status, ProduceOrder.Status.CANCELLED)
+
+        # Super admin self-deletion blocked
+        admin = User.objects.create_superuser(
+            username="super@example.com",
+            email="super@example.com",
+            password="Field!Harvest2026",
+        )
+        admin_login = self.client.post(
+            "/api/v1/auth/login/",
+            {"email": "super@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_login.data['access']}")
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/delete-account/",
+                {"password": "Field!Harvest2026", "confirmation": "DELETE"},
+                format="json",
+            ).status_code,
+            400,
+        )
+
+    def test_public_account_deletion_request_and_confirmation_hides_user_data(self):
+        from decimal import Decimal
+        from apps.farms.models import Farm
+        from apps.marketplace.models import ProduceListing, ProduceOrder
+
+        self.register(email="publicdel@example.com")
+        self.verify_email(mail.outbox[-1])
+        self.register(email="publicbuyer@example.com")
+        self.verify_email(mail.outbox[-1])
+        mail.outbox = []
+
+        seller = User.objects.get(email="publicdel@example.com")
+        buyer = User.objects.get(email="publicbuyer@example.com")
+        farm = Farm.objects.create(
+            owner=seller,
+            name="Seller Protected Farm",
+            location="Khammam",
+            land_area_acres=Decimal("5.00"),
+        )
+        ordered_listing = ProduceListing.objects.create(
+            seller=seller,
+            farm=farm,
+            title="Ordered Paddy",
+            price_per_unit=Decimal("30.00"),
+            unit="kg",
+            quantity_available=Decimal("40.00"),
+            location_name="Khammam",
+        )
+        unordered_listing = ProduceListing.objects.create(
+            seller=seller,
+            farm=farm,
+            title="Draft Chillies",
+            price_per_unit=Decimal("90.00"),
+            unit="kg",
+            quantity_available=Decimal("10.00"),
+            location_name="Khammam",
+        )
+        ProduceOrder.objects.create(
+            listing=ordered_listing,
+            buyer=buyer,
+            seller=seller,
+            quantity=Decimal("5.00"),
+            unit_price=Decimal("30.00"),
+            total_price=Decimal("150.00"),
+            final_payable_amount=Decimal("150.00"),
+            status=ProduceOrder.Status.DELIVERED,
+            payment_status=ProduceOrder.PaymentStatus.PAID,
+        )
+
+        # Unknown email returns identical non-leaking 202 without sending email
+        unknown_res = self.client.post(
+            "/api/v1/auth/request-account-deletion/",
+            {"email": "nobody@example.com"},
+            format="json",
+        )
+        self.assertEqual(unknown_res.status_code, 202)
+        self.assertEqual(len(mail.outbox), 0)
+
+        # Known email returns generic 202 and sends signed deletion link
+        known_res = self.client.post(
+            "/api/v1/auth/request-account-deletion/",
+            {"email": "publicdel@example.com", "reason": "Switching devices"},
+            format="json",
+        )
+        self.assertEqual(known_res.status_code, 202)
+        self.assertEqual(known_res.data, unknown_res.data)
+        self.assertEqual(len(mail.outbox), 1)
+        token_match = re.search(r"https?://\S+/delete-account\?token=([^&\s]+)", mail.outbox[0].body)
+        self.assertIsNotNone(token_match)
+        del_token = unquote(token_match.group(1))
+
+        # Invalid token rejected
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/confirm-account-deletion/",
+                {"token": "tampered-token", "confirmation": "DELETE"},
+                format="json",
+            ).status_code,
+            400,
+        )
+
+        # Valid token completes deletion without exposing PII and preserves historical order (PROTECT safe)
+        confirm_res = self.client.post(
+            "/api/v1/auth/confirm-account-deletion/",
+            {"token": del_token, "confirmation": "DELETE"},
+            format="json",
+        )
+        self.assertEqual(confirm_res.status_code, 200)
+        self.assertNotIn("publicdel@example.com", str(confirm_res.data))
+        self.assertNotIn("Asha Farmer", str(confirm_res.data))
+
+        seller.refresh_from_db()
+        ordered_listing.refresh_from_db()
+        self.assertFalse(seller.is_active)
+        self.assertFalse(ProduceListing.objects.filter(pk=unordered_listing.pk).exists())
+        self.assertEqual(ordered_listing.availability_status, ProduceListing.AvailabilityStatus.PAUSED)
+        self.assertEqual(ordered_listing.location_name, "Unavailable")
+        self.assertEqual(ProduceOrder.objects.filter(listing=ordered_listing).count(), 1)
+
+        # Single-use token: replay returns 400
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/auth/confirm-account-deletion/",
+                {"token": del_token, "confirmation": "DELETE"},
+                format="json",
+            ).status_code,
+            400,
+        )
+
+    def test_https_mobile_auth_works_without_browser_referer_while_web_csrf_remains_enforced(self):
+        self.register(email="httpsmobile@example.com")
+        self.verify_email(mail.outbox[-1])
+
+        client = APIClient(enforce_csrf_checks=True)
+        https_headers = {"HTTP_X_FORWARDED_PROTO": "https", "HTTP_HOST": "testserver"}
+
+        # 1. Native mobile missing X-CSRFToken MUST still be blocked with 403
+        blocked_no_token = client.post(
+            "/api/v1/auth/login/",
+            {"email": "httpsmobile@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+            **https_headers,
+        )
+        self.assertEqual(blocked_no_token.status_code, 403)
+
+        # 2. Fetch /csrf/ over HTTPS and log in WITHOUT Origin or Referer (simulating Android OkHttp APK)
+        csrf_res = client.get("/api/v1/auth/csrf/", **https_headers)
+        self.assertEqual(csrf_res.status_code, 200)
+        token = csrf_res.json()["csrfToken"]
+
+        mobile_login = client.post(
+            "/api/v1/auth/login/",
+            {"email": "httpsmobile@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            **https_headers,
+        )
+        self.assertEqual(mobile_login.status_code, 200)
+        self.assertIn("access", mobile_login.data)
+        self.assertIn("refresh", mobile_login.data)
+
+        # 3. Also succeeds over HTTPS if Android WebView CookieManager drops csrftoken cookie
+        cookie_less = APIClient(enforce_csrf_checks=True)
+        mobile_refresh = cookie_less.post(
+            "/api/v1/auth/refresh/",
+            {"client_type": "mobile", "refresh": mobile_login.data["refresh"]},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            **https_headers,
+        )
+        self.assertEqual(mobile_refresh.status_code, 200)
+        self.assertIn("access", mobile_refresh.data)
+        self.assertIn("refresh", mobile_refresh.data)
+
+        # 4. Native client sending explicit trusted API Referer over HTTPS also succeeds,
+        # while untrusted Referer is still rejected with 403
+        with_referer = client.post(
+            "/api/v1/auth/logout/",
+            {"client_type": "mobile", "refresh": mobile_refresh.data["refresh"]},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            HTTP_REFERER="https://testserver/",
+            **https_headers,
+        )
+        self.assertEqual(with_referer.status_code, 204)
+
+        evil_referer = client.post(
+            "/api/v1/auth/login/",
+            {"email": "httpsmobile@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            HTTP_REFERER="https://evil.example/",
+            **https_headers,
+        )
+        self.assertEqual(evil_referer.status_code, 403)
+
+        # 5. Browser/Web CSRF enforcement remains strict even if body lies client_type='mobile'
+        evil_origin = client.post(
+            "/api/v1/auth/login/",
+            {"email": "httpsmobile@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            HTTP_ORIGIN="https://evil.example",
+            **https_headers,
+        )
+        self.assertEqual(evil_origin.status_code, 403)
+
+        sec_fetch = client.post(
+            "/api/v1/auth/login/",
+            {"email": "httpsmobile@example.com", "password": "Field!Harvest2026", "client_type": "mobile"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            HTTP_SEC_FETCH_SITE="cross-site",
+            **https_headers,
+        )
+        self.assertEqual(sec_fetch.status_code, 403)
+
+        web_without_referer = client.post(
+            "/api/v1/auth/login/",
+            {"email": "httpsmobile@example.com", "password": "Field!Harvest2026", "client_type": "web"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+            **https_headers,
+        )
+        self.assertEqual(web_without_referer.status_code, 403)

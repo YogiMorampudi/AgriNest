@@ -1,21 +1,35 @@
 from datetime import timedelta
+from decimal import Decimal
+from functools import wraps
+import hashlib
+import json
 import logging
 from smtplib import SMTPException
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 import uuid
 
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, password_validation
 from django.contrib.auth.tokens import default_token_generator
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core import signing
 from django.core.signing import BadSignature, SignatureExpired
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import JsonResponse
-from django.middleware.csrf import get_token
+from django.middleware.csrf import (
+    CSRF_SECRET_LENGTH,
+    CSRF_TOKEN_LENGTH,
+    InvalidTokenFormat,
+    _check_token_format,
+    _does_token_match,
+    _unmask_cipher_token,
+    get_token,
+)
+from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
-from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
+from django.utils.http import is_same_domain, urlsafe_base64_decode, urlsafe_base64_encode
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET
@@ -34,9 +48,12 @@ from .models import AccountProfile, AuditLog
 from .serializers import (
     AccountProfileSerializer,
     ClientTypeSerializer,
+    ConfirmAccountDeletionSerializer,
+    DeleteAccountSerializer,
     ForgotPasswordSerializer,
     LoginSerializer,
     RegistrationSerializer,
+    RequestAccountDeletionSerializer,
     ResetPasswordSerializer,
     VerifyEmailSerializer,
 )
@@ -45,6 +62,9 @@ User = get_user_model()
 logger = logging.getLogger(__name__)
 REFRESH_COOKIE = settings.AUTH_REFRESH_COOKIE_NAME
 EMAIL_VERIFICATION_SALT = "agrinest.account.email-verification"
+ACCOUNT_DELETION_SALT = "agrinest.account.delete"
+MOBILE_CSRF_CACHE_PREFIX = "agrinest:csrf:"
+MOBILE_CSRF_TTL_SECONDS = 60 * 60 * 24
 
 
 def csrf_failure(request, reason=""):
@@ -52,6 +72,117 @@ def csrf_failure(request, reason=""):
         {"detail": "Security token missing or expired. Please refresh the page and try again."},
         status=403,
     )
+
+
+def _csrf_cache_key(secret: str) -> str:
+    digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+    return f"{MOBILE_CSRF_CACHE_PREFIX}{digest}"
+
+
+def _extract_csrf_secret(token: str) -> str | None:
+    if not token:
+        return None
+    try:
+        _check_token_format(token)
+    except InvalidTokenFormat:
+        return None
+    if len(token) == CSRF_TOKEN_LENGTH:
+        return _unmask_cipher_token(token)
+    if len(token) == CSRF_SECRET_LENGTH:
+        return token
+    return None
+
+
+def _is_trusted_mobile_referer(request) -> bool:
+    referer = request.META.get("HTTP_REFERER")
+    if not referer:
+        return True
+    try:
+        parsed = urlsplit(referer)
+    except ValueError:
+        return False
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    if request.is_secure() and parsed.scheme != "https":
+        return False
+    host = request.get_host()
+    if is_same_domain(parsed.netloc, host):
+        return True
+    return any(
+        is_same_domain(parsed.netloc, urlsplit(origin).netloc.lstrip("*"))
+        for origin in settings.CSRF_TRUSTED_ORIGINS
+    )
+
+
+def _verify_stateless_mobile_auth_csrf(request, *, require_mobile_client_type: bool) -> bool:
+    """
+    Validate native mobile JSON auth requests while leaving browser/cookie CSRF checks untouched.
+    Browsers always attach Origin and/or Sec-Fetch-* metadata on fetch/XHR/form POSTs; requests
+    carrying any browser signal, web refresh cookie, or non-mobile client_type still run full
+    Django CsrfViewMiddleware.
+    """
+    if request.method in ("GET", "HEAD", "OPTIONS", "TRACE"):
+        return False
+    if request.META.get("HTTP_ORIGIN"):
+        return False
+    if (
+        request.META.get("HTTP_SEC_FETCH_SITE")
+        or request.META.get("HTTP_SEC_FETCH_MODE")
+        or request.META.get("HTTP_SEC_FETCH_DEST")
+    ):
+        return False
+    if REFRESH_COOKIE in request.COOKIES:
+        return False
+    content_type = (request.content_type or "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        return False
+    if not _is_trusted_mobile_referer(request):
+        return False
+
+    if require_mobile_client_type:
+        try:
+            body_data = json.loads(request.body.decode("utf-8")) if request.body else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(body_data, dict) or body_data.get("client_type") != "mobile":
+            return False
+
+    header_token = (request.META.get(settings.CSRF_HEADER_NAME) or "").strip()
+    secret = _extract_csrf_secret(header_token)
+    if not secret:
+        return False
+
+    cookie_token = (request.COOKIES.get(settings.CSRF_COOKIE_NAME) or "").strip()
+    if cookie_token:
+        cookie_secret = _extract_csrf_secret(cookie_token)
+        if cookie_secret and _does_token_match(header_token, cookie_secret):
+            return True
+
+    return cache.get(_csrf_cache_key(secret)) == "1"
+
+
+def auth_csrf_protect(*, require_mobile_client_type: bool = False):
+    """Apply Django csrf_protect for web/browser calls and verified token checks for native mobile."""
+
+    def decorator(view_func):
+        csrf_protected_view = csrf_protect(view_func)
+
+        @wraps(view_func)
+        def wrapped(request, *args, **kwargs):
+            if (
+                not getattr(request, "_dont_enforce_csrf_checks", False)
+                and _verify_stateless_mobile_auth_csrf(
+                    request,
+                    require_mobile_client_type=require_mobile_client_type,
+                )
+            ):
+                request.csrf_processing_done = True
+                return view_func(request, *args, **kwargs)
+            return csrf_protected_view(request, *args, **kwargs)
+
+        return wrapped
+
+    return decorator
 
 
 def _client_ip(request):
@@ -155,13 +286,17 @@ def _clear_refresh_cookie(response):
 @ensure_csrf_cookie
 @never_cache
 def csrf_token(request):
+    token = get_token(request)
+    secret = request.META.get("CSRF_COOKIE")
+    if secret:
+        cache.set(_csrf_cache_key(secret), "1", timeout=MOBILE_CSRF_TTL_SECONDS)
     return JsonResponse({
-        "csrfToken": get_token(request),
+        "csrfToken": token,
         "refreshAvailable": bool(request.COOKIES.get(REFRESH_COOKIE)),
     })
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
 class RegisterView(APIView):
     serializer_class = RegistrationSerializer
     permission_classes = (AllowAny,)
@@ -216,7 +351,7 @@ class RegisterView(APIView):
         )
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=True), never_cache], name="dispatch")
 class LoginView(APIView):
     serializer_class = LoginSerializer
     permission_classes = (AllowAny,)
@@ -254,7 +389,7 @@ class LoginView(APIView):
         return _session_response(user, refresh, data["client_type"], data["remember_me"])
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=True), never_cache], name="dispatch")
 class RefreshView(APIView):
     serializer_class = ClientTypeSerializer
     permission_classes = (AllowAny,)
@@ -294,7 +429,7 @@ class RefreshView(APIView):
         return _session_response(user, new_refresh, client_type, remember_me)
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=True), never_cache], name="dispatch")
 class LogoutView(APIView):
     serializer_class = ClientTypeSerializer
     permission_classes = (AllowAny,)
@@ -318,7 +453,7 @@ class LogoutView(APIView):
         return _clear_refresh_cookie(Response(status=status.HTTP_204_NO_CONTENT))
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
 class VerifyEmailView(APIView):
     serializer_class = VerifyEmailSerializer
     permission_classes = (AllowAny,)
@@ -351,7 +486,7 @@ class VerifyEmailView(APIView):
         return Response({"detail": "Email verified. You can now sign in."})
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
 class ResendVerificationView(APIView):
     serializer_class = ForgotPasswordSerializer
     permission_classes = (AllowAny,)
@@ -382,7 +517,7 @@ class ResendVerificationView(APIView):
         )
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
 class ForgotPasswordView(APIView):
     serializer_class = ForgotPasswordSerializer
     permission_classes = (AllowAny,)
@@ -426,7 +561,7 @@ class ForgotPasswordView(APIView):
         )
 
 
-@method_decorator([csrf_protect, never_cache], name="dispatch")
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
 class ResetPasswordView(APIView):
     serializer_class = ResetPasswordSerializer
     permission_classes = (AllowAny,)
@@ -488,3 +623,316 @@ class MeView(APIView):
                 request.user.save(update_fields=("first_name", "last_name"))
             _audit(request, AuditLog.Event.PROFILE_UPDATED, request.user)
         return Response(serializer.data)
+
+
+def _delete_and_anonymize_user_account(request, user) -> tuple[bool, str]:
+    """Delete personal credentials/tokens/drafts and anonymize PII while preserving shared/order records."""
+    from apps.farms.models import Farm, FarmMembership
+    from apps.marketplace.models import (
+        DevicePushToken,
+        ListingEnquiry,
+        MarketplaceNotification,
+        OrderStatusHistory,
+        ProduceListing,
+        ProduceOrder,
+        SavedListing,
+    )
+
+    with transaction.atomic():
+        locked_user = User.objects.select_for_update().get(pk=user.pk)
+        profile = _profile_for(locked_user)
+        if locked_user.is_superuser or profile.role == AccountProfile.Role.SUPER_ADMIN:
+            return False, "Super admin accounts must transfer admin privileges before deletion."
+
+        now = timezone.now()
+
+        # 1. Remove notification subscriptions, saved bookmarks, enquiries, and non-owner memberships
+        DevicePushToken.objects.filter(user=locked_user).delete()
+        MarketplaceNotification.objects.filter(recipient=locked_user).delete()
+        SavedListing.objects.filter(user=locked_user).delete()
+        ListingEnquiry.objects.filter(Q(sender=locked_user) | Q(recipient=locked_user)).delete()
+        FarmMembership.objects.filter(user=locked_user).delete()
+
+        # 2. Cancel buyer's still-pending orders and scrub personal buyer delivery/contact PII
+        pending_buyer_orders = list(
+            ProduceOrder.objects.select_for_update()
+            .select_related("listing", "seller")
+            .filter(buyer=locked_user, status=ProduceOrder.Status.PENDING)
+        )
+        for order in pending_buyer_orders:
+            order.status = ProduceOrder.Status.CANCELLED
+            order.cancelled_at = now
+            order.status_note = "Buyer account deleted."
+            order.delivery_location = ""
+            order.contact_phone = ""
+            order.notes = ""
+            order.save(
+                update_fields=(
+                    "status",
+                    "cancelled_at",
+                    "status_note",
+                    "delivery_location",
+                    "contact_phone",
+                    "notes",
+                    "updated_at",
+                )
+            )
+            OrderStatusHistory.objects.create(
+                order=order,
+                from_status=ProduceOrder.Status.PENDING,
+                to_status=ProduceOrder.Status.CANCELLED,
+                changed_by=None,
+                note="Buyer account deleted — pending request cancelled.",
+            )
+            if order.seller_id != locked_user.pk and order.seller.is_active:
+                MarketplaceNotification.objects.create(
+                    recipient=order.seller,
+                    order=order,
+                    notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                    title="Order request cancelled",
+                    message=f"Pending order for {order.listing.title} was cancelled because the buyer account was deleted.",
+                )
+
+        ProduceOrder.objects.filter(buyer=locked_user).update(
+            delivery_location="",
+            contact_phone="",
+            notes="",
+        )
+
+        # 3. Close pending seller requests, remove un-ordered listings, and anonymize ordered listings
+        pending_seller_orders = list(
+            ProduceOrder.objects.select_for_update()
+            .select_related("listing", "buyer")
+            .filter(seller=locked_user, status=ProduceOrder.Status.PENDING)
+        )
+        for order in pending_seller_orders:
+            order.status = ProduceOrder.Status.REJECTED
+            order.rejected_at = now
+            order.rejection_reason = "Seller account deleted."
+            order.save(update_fields=("status", "rejected_at", "rejection_reason", "updated_at"))
+            OrderStatusHistory.objects.create(
+                order=order,
+                from_status=ProduceOrder.Status.PENDING,
+                to_status=ProduceOrder.Status.REJECTED,
+                changed_by=None,
+                note="Seller account deleted.",
+            )
+            if order.buyer_id != locked_user.pk and order.buyer.is_active:
+                MarketplaceNotification.objects.create(
+                    recipient=order.buyer,
+                    order=order,
+                    notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                    title="Order rejected",
+                    message=f"Your pending order for {order.listing.title} could not be fulfilled because the seller account was deleted.",
+                )
+
+        for listing in ProduceListing.objects.filter(seller=locked_user):
+            if listing.photo:
+                try:
+                    listing.photo.delete(save=False)
+                except OSError:
+                    pass
+            if not listing.orders.exists():
+                listing.delete()
+            else:
+                listing.availability_status = ProduceListing.AvailabilityStatus.PAUSED
+                listing.quantity_available = Decimal("0.00")
+                listing.description = ""
+                listing.location_name = "Unavailable"
+                listing.district = ""
+                listing.state = ""
+                listing.country = ""
+                listing.postal_code = ""
+                listing.latitude = None
+                listing.longitude = None
+                listing.photo = None
+                listing.save(
+                    update_fields=(
+                        "availability_status",
+                        "quantity_available",
+                        "description",
+                        "location_name",
+                        "district",
+                        "state",
+                        "country",
+                        "postal_code",
+                        "latitude",
+                        "longitude",
+                        "photo",
+                        "updated_at",
+                    )
+                )
+
+        # 4. Delete solo unshared farms with zero marketplace order references
+        for farm in Farm.objects.filter(owner=locked_user):
+            has_other_members = farm.memberships.exclude(user=locked_user).exists()
+            has_orders = ProduceOrder.objects.filter(listing__farm=farm).exists()
+            if not has_other_members and not has_orders:
+                farm.delete()
+            elif not has_other_members and farm.cover_image:
+                try:
+                    farm.cover_image.delete(save=False)
+                except OSError:
+                    pass
+                farm.cover_image = None
+                farm.save(update_fields=("cover_image", "updated_at"))
+
+        # 5. Revoke all JWT refresh tokens
+        for token in OutstandingToken.objects.filter(user=locked_user):
+            BlacklistedToken.objects.get_or_create(token=token)
+
+        # 6. Anonymize PII and permanently disable credentials
+        anon_id = uuid.uuid4().hex[:16]
+        locked_user.username = f"deleted-{anon_id}"
+        locked_user.email = f"deleted-{anon_id}@deleted.agrinest.invalid"
+        locked_user.first_name = "Deleted"
+        locked_user.last_name = "User"
+        locked_user.is_active = False
+        locked_user.is_staff = False
+        locked_user.set_unusable_password()
+        locked_user.save(
+            update_fields=(
+                "username",
+                "email",
+                "first_name",
+                "last_name",
+                "is_active",
+                "is_staff",
+                "password",
+            )
+        )
+
+        profile.full_name = "Deleted Account"
+        profile.mobile_number = ""
+        profile.country = ""
+        profile.state = ""
+        profile.email_verified = False
+        profile.verification_nonce = uuid.uuid4()
+        profile.save(
+            update_fields=(
+                "full_name",
+                "mobile_number",
+                "country",
+                "state",
+                "email_verified",
+                "verification_nonce",
+                "updated_at",
+            )
+        )
+        _audit(request, AuditLog.Event.ACCOUNT_DELETED, locked_user)
+
+    return True, ""
+
+
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
+class DeleteAccountView(APIView):
+    serializer_class = DeleteAccountSerializer
+    permission_classes = (IsAuthenticated,)
+
+    def post(self, request):
+        serializer = DeleteAccountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        password = serializer.validated_data.get("password", "")
+        if request.user.has_usable_password():
+            if not password or not request.user.check_password(password):
+                return Response(
+                    {"password": ["Incorrect password. Enter your current password to delete this account."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        ok, err_msg = _delete_and_anonymize_user_account(request, request.user)
+        if not ok:
+            return Response({"detail": err_msg}, status=status.HTTP_400_BAD_REQUEST)
+        return _clear_refresh_cookie(
+            Response(
+                {"detail": "Your AgriNest account has been deleted and personal data anonymized."},
+                status=status.HTTP_200_OK,
+            )
+        )
+
+
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
+class RequestAccountDeletionView(APIView):
+    serializer_class = RequestAccountDeletionSerializer
+    permission_classes = (AllowAny,)
+    throttle_classes = (ScopedRateThrottle,)
+    throttle_scope = "auth_password_reset"
+
+    def post(self, request):
+        serializer = RequestAccountDeletionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data["email"]
+        user = User.objects.filter(
+            Q(email__iexact=email) | Q(username__iexact=email),
+            is_active=True,
+        ).first()
+        if user:
+            profile = _profile_for(user)
+            if not user.is_superuser and profile.role != AccountProfile.Role.SUPER_ADMIN:
+                _audit(request, AuditLog.Event.ACCOUNT_DELETION_REQUESTED, user)
+                token = signing.dumps(
+                    {"user_id": user.pk, "nonce": str(profile.verification_nonce)},
+                    salt=ACCOUNT_DELETION_SALT,
+                )
+                delete_url = f"{settings.FRONTEND_URL}/delete-account?{urlencode({'token': token})}"
+                try:
+                    send_account_email(
+                        subject="Confirm AgriNest account deletion",
+                        message=(
+                            "A permanent account deletion request was submitted for your AgriNest account.\n\n"
+                            f"To review what is removed and confirm deletion, open:\n{delete_url}\n\n"
+                            "This link expires in 1 hour. If you did not request deletion, ignore this email and your account remains unchanged."
+                        ),
+                        recipient=user.email,
+                    )
+                except (EmailDeliveryError, SMTPException, OSError):
+                    logger.error("Account deletion email delivery failed (user_id=%s)", user.pk)
+                    return Response(
+                        {"detail": "Account deletion confirmation email could not be sent right now. Please try again later."},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+        return Response(
+            {
+                "detail": (
+                    "If an active AgriNest account matches that email, "
+                    "a confirmation link has been sent to complete account deletion."
+                )
+            },
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+@method_decorator([auth_csrf_protect(require_mobile_client_type=False), never_cache], name="dispatch")
+class ConfirmAccountDeletionView(APIView):
+    serializer_class = ConfirmAccountDeletionSerializer
+    permission_classes = (AllowAny,)
+    throttle_classes = (ScopedRateThrottle,)
+    throttle_scope = "auth_verify_email"
+
+    def post(self, request):
+        serializer = ConfirmAccountDeletionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            payload = signing.loads(
+                serializer.validated_data["token"],
+                salt=ACCOUNT_DELETION_SALT,
+                max_age=settings.PASSWORD_RESET_TIMEOUT,
+            )
+            profile = AccountProfile.objects.select_related("user").get(
+                user_id=payload["user_id"],
+                verification_nonce=payload["nonce"],
+                user__is_active=True,
+            )
+        except (BadSignature, SignatureExpired, AccountProfile.DoesNotExist, KeyError, TypeError):
+            return Response(
+                {"detail": "This account deletion link is invalid or has expired."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        ok, err_msg = _delete_and_anonymize_user_account(request, profile.user)
+        if not ok:
+            return Response({"detail": err_msg}, status=status.HTTP_400_BAD_REQUEST)
+        return _clear_refresh_cookie(
+            Response(
+                {"detail": "Your AgriNest account has been permanently deleted and personal data anonymized."},
+                status=status.HTTP_200_OK,
+            )
+        )

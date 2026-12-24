@@ -84,6 +84,41 @@ class ResetPasswordSerializer(serializers.Serializer):
         return attrs
 
 
+class DeleteAccountSerializer(serializers.Serializer):
+    password = serializers.CharField(
+        write_only=True,
+        trim_whitespace=False,
+        max_length=128,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    confirmation = serializers.CharField(max_length=16, trim_whitespace=True)
+
+    def validate_confirmation(self, value):
+        if value.strip().upper() != "DELETE":
+            raise serializers.ValidationError("Type DELETE to confirm permanent account deletion.")
+        return "DELETE"
+
+
+class RequestAccountDeletionSerializer(serializers.Serializer):
+    email = serializers.EmailField(max_length=254)
+    reason = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+
+    def validate_email(self, value):
+        return value.strip().lower()
+
+
+class ConfirmAccountDeletionSerializer(serializers.Serializer):
+    token = serializers.CharField(max_length=2048, trim_whitespace=True)
+    confirmation = serializers.CharField(max_length=16, trim_whitespace=True)
+
+    def validate_confirmation(self, value):
+        if value.strip().upper() != "DELETE":
+            raise serializers.ValidationError("Type DELETE to confirm permanent account deletion.")
+        return "DELETE"
+
+
 class AccountProfileSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(source="user.email", read_only=True)
     role = serializers.CharField(read_only=True)

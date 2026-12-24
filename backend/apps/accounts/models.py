@@ -56,6 +56,8 @@ class AuditLog(models.Model):
         PASSWORD_RESET_REQUESTED = "password_reset_requested", "Password reset requested"
         PASSWORD_RESET_COMPLETED = "password_reset_completed", "Password reset completed"
         PROFILE_UPDATED = "profile_updated", "Profile updated"
+        ACCOUNT_DELETION_REQUESTED = "account_deletion_requested", "Account deletion requested"
+        ACCOUNT_DELETED = "account_deleted", "Account deleted"
 
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,

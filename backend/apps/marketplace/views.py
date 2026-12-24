@@ -1,10 +1,15 @@
+import hmac
 import json
 import math
+import secrets
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, Q, Sum
+from django.db.models.signals import post_save
+from django.dispatch import receiver
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -21,6 +26,7 @@ from apps.crops.models import Crop
 from apps.farms.models import Farm
 from apps.farms.views import _private_file_response
 from .models import (
+    DevicePushToken,
     ListingEnquiry,
     ListingReport,
     MarketplaceNotification,
@@ -29,11 +35,13 @@ from .models import (
     ProduceOrder,
     SavedListing,
 )
+from .push import dispatch_expo_push
 from .payments import (
     PaymentGatewayError,
     amount_to_paise,
     calculate_payment_amounts,
     create_razorpay_order,
+    create_razorpay_refund,
     fetch_razorpay_payment,
     get_advance_discount_percent,
     get_razorpay_config,
@@ -42,14 +50,17 @@ from .payments import (
 )
 from .permissions import IsOrderParticipant, IsSellerOrReadOnly, IsSuperAdmin
 from .serializers import (
+    DevicePushTokenSerializer,
     ListingEnquirySerializer,
     ListingReportSerializer,
     MarketplaceNotificationSerializer,
+    OrderRefundSerializer,
     OrderStatusUpdateSerializer,
     PaymentFailedSerializer,
     ProduceListingSerializer,
     ProduceOrderSerializer,
     VerifyPaymentSerializer,
+    VerifyPickupOtpSerializer,
     _user_display_name,
 )
 
@@ -357,9 +368,24 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         listing_obj = serializer.validated_data["listing"]
         qty = serializer.validated_data["quantity"]
+        idem_key = (request.headers.get("Idempotency-Key") or "").strip()[:64]
+        idem_cache_key = f"agrinest:order_idem:{request.user.pk}:{idem_key}" if idem_key else ""
+
+        if idem_cache_key:
+            cached_order_id = cache.get(idem_cache_key)
+            if cached_order_id:
+                existing = self.get_queryset().filter(pk=cached_order_id, buyer=request.user).first()
+                if existing:
+                    return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
 
         with transaction.atomic():
             listing = ProduceListing.objects.select_for_update().get(pk=listing_obj.pk)
+            if idem_cache_key:
+                cached_order_id = cache.get(idem_cache_key)
+                if cached_order_id:
+                    existing = self.get_queryset().filter(pk=cached_order_id, buyer=request.user).first()
+                    if existing:
+                        return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
             if listing.seller_id == request.user.pk:
                 return Response(
                     {"detail": "You cannot place an order on your own listing."},
@@ -409,6 +435,8 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                 delivery_location=serializer.validated_data.get("delivery_location", ""),
                 contact_phone=serializer.validated_data.get("contact_phone", ""),
                 notes=serializer.validated_data.get("notes", ""),
+                pickup_date=serializer.validated_data.get("pickup_date"),
+                pickup_time_slot=serializer.validated_data.get("pickup_time_slot", ""),
             )
             OrderStatusHistory.objects.create(
                 order=order,
@@ -428,6 +456,8 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                     f"(₹{total_price}). Approve or reject in Dashboard → Marketplace."
                 ),
             )
+            if idem_cache_key:
+                cache.set(idem_cache_key, str(order.pk), timeout=600)
         order = self.get_queryset().get(pk=order.pk)
         return Response(self.get_serializer(order).data, status=status.HTTP_201_CREATED)
 
@@ -550,6 +580,10 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                 update_fields.append(ts_field)
 
             locked_order.status = new_status
+            if new_status == ProduceOrder.Status.READY and not locked_order.pickup_otp and locked_order.pickup_verified_at is None:
+                locked_order.pickup_otp = f"{secrets.randbelow(900000) + 100000}"
+                locked_order.pickup_otp_attempts = 0
+                update_fields.extend(["pickup_otp", "pickup_otp_attempts"])
             if new_status == ProduceOrder.Status.REJECTED:
                 locked_order.rejection_reason = rejection_reason
                 update_fields.append("rejection_reason")
@@ -619,14 +653,21 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                 return Response({"detail": "This order is marked as Pay at Pickup."}, status=status.HTTP_400_BAD_REQUEST)
             if locked.payment_status == ProduceOrder.PaymentStatus.PAID:
                 return Response({"detail": "This order has already been paid."}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.payment_status == ProduceOrder.PaymentStatus.REFUNDED:
+                return Response({"detail": "This order has already been refunded."}, status=status.HTTP_400_BAD_REQUEST)
             if locked.status in (ProduceOrder.Status.REJECTED, ProduceOrder.Status.CANCELLED):
                 return Response({"detail": "Cannot pay for a rejected or cancelled order."}, status=status.HTTP_400_BAD_REQUEST)
 
             discount_amount, final_payable = calculate_payment_amounts(locked.total_price, locked.payment_method)
-            if locked.final_payable_amount != final_payable or locked.discount_amount != discount_amount:
+            amount_changed = locked.final_payable_amount != final_payable
+            if amount_changed or locked.discount_amount != discount_amount:
                 locked.discount_amount = discount_amount
                 locked.final_payable_amount = final_payable
-                locked.save(update_fields=("discount_amount", "final_payable_amount", "updated_at"))
+                update_cols = ["discount_amount", "final_payable_amount", "updated_at"]
+                if amount_changed:
+                    locked.razorpay_order_id = ""
+                    update_cols.append("razorpay_order_id")
+                locked.save(update_fields=tuple(update_cols))
 
             key_id, key_secret, _ = get_razorpay_config()
             if not key_id or not key_secret:
@@ -691,8 +732,15 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                 return Response({"detail": "Only the buyer can verify payment for this order."}, status=status.HTTP_403_FORBIDDEN)
             if locked.payment_status == ProduceOrder.PaymentStatus.PAID:
                 return Response({"detail": "This order has already been paid."}, status=status.HTTP_400_BAD_REQUEST)
+            if locked.payment_status == ProduceOrder.PaymentStatus.REFUNDED:
+                return Response({"detail": "This order has already been refunded."}, status=status.HTTP_400_BAD_REQUEST)
             if not locked.razorpay_order_id or rz_order_id != locked.razorpay_order_id:
                 return Response({"detail": "Payment order ID mismatch."}, status=status.HTTP_400_BAD_REQUEST)
+            if ProduceOrder.objects.filter(razorpay_payment_id=rz_payment_id).exclude(pk=locked.pk).exists():
+                return Response(
+                    {"detail": "This Razorpay payment ID is already linked to another order."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             if not verify_razorpay_signature(rz_order_id, rz_payment_id, rz_signature):
                 locked.payment_status = ProduceOrder.PaymentStatus.FAILED
                 locked.payment_failure_reason = "Payment signature verification failed."
@@ -815,6 +863,215 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
         order = self.get_queryset().get(pk=order.pk)
         return Response(self.get_serializer(order).data)
 
+    @action(detail=True, methods=["post"], url_path="verify-pickup-otp")
+    def verify_pickup_otp(self, request, pk=None):
+        order = self.get_object()
+        serializer = VerifyPickupOtpSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        submitted_otp = serializer.validated_data["otp"].strip()
+
+        with transaction.atomic():
+            locked = ProduceOrder.objects.select_for_update().select_related("listing", "buyer").get(pk=order.pk)
+            if locked.seller_id != request.user.pk and not request.user.is_superuser:
+                return Response(
+                    {"detail": "Only the seller can verify pickup OTP."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if locked.pickup_verified_at is not None or locked.status == ProduceOrder.Status.DELIVERED:
+                return Response(
+                    {"detail": "Pickup has already been verified and completed."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if locked.status in (
+                ProduceOrder.Status.PENDING,
+                ProduceOrder.Status.REJECTED,
+                ProduceOrder.Status.CANCELLED,
+            ):
+                return Response(
+                    {"detail": "Order must be accepted and ready before verifying pickup OTP."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not locked.pickup_otp:
+                return Response(
+                    {"detail": "Pickup OTP is not generated yet. Mark the order Ready first."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if locked.pickup_otp_attempts >= 5:
+                return Response(
+                    {"detail": "Too many incorrect OTP attempts. Regenerate the pickup OTP to try again."},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+            if not hmac.compare_digest(locked.pickup_otp, submitted_otp):
+                locked.pickup_otp_attempts += 1
+                locked.save(update_fields=("pickup_otp_attempts", "updated_at"))
+                remaining = max(0, 5 - locked.pickup_otp_attempts)
+                return Response(
+                    {"otp": [f"Incorrect pickup OTP. {remaining} attempt(s) remaining."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            now = timezone.now()
+            old_status = locked.status
+            locked.pickup_verified_at = now
+            locked.pickup_verified_by = request.user
+            locked.pickup_otp = ""
+            locked.pickup_otp_attempts = 0
+            locked.status = ProduceOrder.Status.DELIVERED
+            if locked.delivered_at is None:
+                locked.delivered_at = now
+            locked.save(
+                update_fields=(
+                    "pickup_verified_at",
+                    "pickup_verified_by",
+                    "pickup_otp",
+                    "pickup_otp_attempts",
+                    "status",
+                    "delivered_at",
+                    "updated_at",
+                )
+            )
+            OrderStatusHistory.objects.create(
+                order=locked,
+                from_status=old_status,
+                to_status=ProduceOrder.Status.DELIVERED,
+                changed_by=request.user,
+                note="Pickup verified via buyer OTP — Order completed & collected.",
+            )
+            MarketplaceNotification.objects.create(
+                recipient=locked.buyer,
+                order=locked,
+                notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                title="Order collected",
+                message=f"Pickup verified for {locked.listing.title}. Your order is now complete.",
+            )
+
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"], url_path="regenerate-pickup-otp")
+    def regenerate_pickup_otp(self, request, pk=None):
+        order = self.get_object()
+        with transaction.atomic():
+            locked = ProduceOrder.objects.select_for_update().select_related("listing", "buyer").get(pk=order.pk)
+            if locked.seller_id != request.user.pk and not request.user.is_superuser:
+                return Response(
+                    {"detail": "Only the seller can regenerate pickup OTP."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if locked.pickup_verified_at is not None or locked.status in (
+                ProduceOrder.Status.PENDING,
+                ProduceOrder.Status.REJECTED,
+                ProduceOrder.Status.CANCELLED,
+                ProduceOrder.Status.DELIVERED,
+            ):
+                return Response(
+                    {"detail": "Cannot generate pickup OTP for this order state."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            locked.pickup_otp = f"{secrets.randbelow(900000) + 100000}"
+            locked.pickup_otp_attempts = 0
+            locked.save(update_fields=("pickup_otp", "pickup_otp_attempts", "updated_at"))
+            MarketplaceNotification.objects.create(
+                recipient=locked.buyer,
+                order=locked,
+                notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                title="New pickup OTP issued",
+                message=f"A fresh pickup OTP has been issued for your {locked.listing.title} order.",
+            )
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["post"], url_path="refund")
+    def refund(self, request, pk=None):
+        order = self.get_object()
+        serializer = OrderRefundSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reason = (serializer.validated_data.get("reason") or "Seller issued refund.").strip()[:300]
+        requested_amount = serializer.validated_data.get("amount")
+
+        with transaction.atomic():
+            locked = ProduceOrder.objects.select_for_update().select_related("listing", "buyer").get(pk=order.pk)
+            if locked.seller_id != request.user.pk and not request.user.is_superuser:
+                return Response(
+                    {"detail": "Only the seller can issue a refund."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if locked.payment_method != ProduceOrder.PaymentMethod.ONLINE_UPI:
+                return Response(
+                    {"detail": "Refunds are only supported for Online / UPI orders."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if locked.payment_status == ProduceOrder.PaymentStatus.REFUNDED:
+                return Response(
+                    {"detail": "This order has already been refunded."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if locked.payment_status != ProduceOrder.PaymentStatus.PAID or not locked.razorpay_payment_id:
+                return Response(
+                    {"detail": "Only paid Online / UPI orders can be refunded."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            max_amount = (locked.final_payable_amount or locked.total_price).quantize(Decimal("0.01"))
+            refund_amount = max_amount if requested_amount is None else requested_amount.quantize(Decimal("0.01"))
+            if refund_amount <= 0 or refund_amount > max_amount:
+                return Response(
+                    {"amount": [f"Refund amount must be between ₹0.01 and ₹{max_amount}."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            try:
+                rz_refund = create_razorpay_refund(
+                    payment_id=locked.razorpay_payment_id,
+                    amount_inr=refund_amount,
+                    notes={
+                        "agrinest_order_id": str(locked.id),
+                        "reason": reason[:120],
+                    },
+                )
+            except PaymentGatewayError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+            refund_id = str(rz_refund.get("id") or "")
+            if not refund_id:
+                return Response(
+                    {"detail": "Payment gateway returned an invalid refund response."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+
+            locked.payment_status = ProduceOrder.PaymentStatus.REFUNDED
+            locked.refund_id = refund_id
+            locked.refund_amount = refund_amount
+            locked.refund_reason = reason
+            locked.refunded_at = timezone.now()
+            locked.save(
+                update_fields=(
+                    "payment_status",
+                    "refund_id",
+                    "refund_amount",
+                    "refund_reason",
+                    "refunded_at",
+                    "updated_at",
+                )
+            )
+            OrderStatusHistory.objects.create(
+                order=locked,
+                from_status=locked.status,
+                to_status=locked.status,
+                changed_by=request.user,
+                note=f"Refund issued ({refund_id}) — ₹{refund_amount}. {reason}",
+            )
+            MarketplaceNotification.objects.create(
+                recipient=locked.buyer,
+                order=locked,
+                notification_type=MarketplaceNotification.Type.ORDER_STATUS,
+                title="Refund initiated",
+                message=f"A refund of ₹{refund_amount} for {locked.listing.title} has been initiated ({refund_id}).",
+            )
+
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(order).data)
+
 
 @method_decorator(csrf_exempt, name="dispatch")
 class RazorpayWebhookView(APIView):
@@ -845,6 +1102,8 @@ class RazorpayWebhookView(APIView):
                 return Response({"status": "ignored"})
             expected_paise = amount_to_paise(order.final_payable_amount or order.total_price)
             if event_type == "payment.captured" and order.payment_status != ProduceOrder.PaymentStatus.PAID:
+                if rz_payment_id and ProduceOrder.objects.filter(razorpay_payment_id=rz_payment_id).exclude(pk=order.pk).exists():
+                    return Response({"status": "ignored"})
                 if entity.get("currency") == "INR" and int(entity.get("amount") or 0) == expected_paise:
                     order.payment_status = ProduceOrder.PaymentStatus.PAID
                     order.razorpay_payment_id = rz_payment_id
@@ -863,6 +1122,18 @@ class RazorpayWebhookView(APIView):
                 order.payment_failure_reason = str(entity.get("error_description") or "Payment failed.")[:300]
                 order.save(update_fields=("payment_status", "payment_failure_reason", "updated_at"))
         return Response({"status": "ok"})
+
+
+class MarketplacePaymentConfigView(APIView):
+    permission_classes = (IsAuthenticated,)
+
+    def get(self, request):
+        key_id, key_secret, _ = get_razorpay_config()
+        return Response({
+            "online_upi_enabled": bool(key_id and key_secret),
+            "pay_at_pickup_enabled": True,
+            "advance_discount_percent": str(get_advance_discount_percent()),
+        })
 
 
 class MarketplaceNotificationViewSet(viewsets.ReadOnlyModelViewSet):
@@ -906,6 +1177,62 @@ class MarketplaceNotificationViewSet(viewsets.ReadOnlyModelViewSet):
     def mark_all_read(self, request):
         self.get_queryset().filter(is_read=False).update(is_read=True)
         return Response({"unread_count": 0})
+
+    @action(detail=False, methods=["post"], url_path="register-device")
+    def register_device(self, request):
+        serializer = DevicePushTokenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        token = serializer.validated_data["token"]
+        platform = serializer.validated_data["platform"]
+        device_name = serializer.validated_data["device_name"]
+        obj, _ = DevicePushToken.objects.update_or_create(
+            token=token,
+            defaults={
+                "user": request.user,
+                "platform": platform,
+                "device_name": device_name,
+                "is_active": True,
+            },
+        )
+        return Response(
+            {"registered": True, "platform": obj.platform, "id": str(obj.id)},
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=False, methods=["post"], url_path="unregister-device")
+    def unregister_device(self, request):
+        token = str(request.data.get("token") or "").strip()
+        if token:
+            DevicePushToken.objects.filter(user=request.user, token=token).update(is_active=False)
+        return Response({"unregistered": True})
+
+
+@receiver(post_save, sender=MarketplaceNotification)
+def _push_marketplace_notification(sender, instance, created, **kwargs):
+    if not created:
+        return
+
+    def _send():
+        tokens = list(
+            DevicePushToken.objects.filter(
+                user_id=instance.recipient_id,
+                is_active=True,
+            ).values_list("token", flat=True)
+        )
+        if not tokens:
+            return
+        dispatch_expo_push(
+            tokens=tokens,
+            title=instance.title,
+            body=instance.message,
+            data={
+                "order_id": str(instance.order_id) if instance.order_id else "",
+                "notification_id": str(instance.id),
+                "notification_type": instance.notification_type,
+            },
+        )
+
+    transaction.on_commit(_send)
 
 
 class ListingEnquiryViewSet(viewsets.ModelViewSet):

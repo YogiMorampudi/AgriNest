@@ -87,6 +87,21 @@ def create_razorpay_order(*, amount_inr: Decimal, receipt: str, notes: dict) -> 
     )
 
 
+def create_razorpay_refund(*, payment_id: str, amount_inr: Decimal, notes: dict) -> dict:
+    safe_id = payment_id.strip()
+    if not safe_id.startswith("pay_"):
+        raise PaymentGatewayError("Invalid Razorpay payment identifier.")
+    paise = amount_to_paise(amount_inr)
+    return _razorpay_request(
+        "POST",
+        f"/v1/payments/{safe_id}/refund",
+        {
+            "amount": paise,
+            "notes": notes,
+        },
+    )
+
+
 def fetch_razorpay_payment(payment_id: str) -> dict:
     safe_id = payment_id.strip()
     if not safe_id.startswith("pay_"):

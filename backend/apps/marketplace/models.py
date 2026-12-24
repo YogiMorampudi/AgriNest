@@ -239,6 +239,26 @@ class ProduceOrder(models.Model):
     delivery_location = models.CharField(max_length=255, blank=True)
     contact_phone = models.CharField(max_length=24, blank=True)
     notes = models.TextField(blank=True)
+    pickup_date = models.DateField(null=True, blank=True)
+    pickup_time_slot = models.CharField(max_length=40, blank=True)
+    pickup_otp = models.CharField(max_length=8, blank=True)
+    pickup_otp_attempts = models.PositiveSmallIntegerField(default=0)
+    pickup_verified_at = models.DateTimeField(null=True, blank=True)
+    pickup_verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_pickup_orders",
+    )
+    refund_id = models.CharField(max_length=64, blank=True)
+    refund_amount = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("0.00"),
+    )
+    refund_reason = models.CharField(max_length=300, blank=True)
+    refunded_at = models.DateTimeField(null=True, blank=True)
     approved_at = models.DateTimeField(null=True, blank=True)
     rejected_at = models.DateTimeField(null=True, blank=True)
     processing_at = models.DateTimeField(null=True, blank=True)
@@ -323,6 +343,37 @@ class MarketplaceNotification(models.Model):
 
     def __str__(self):
         return f"{self.title} -> {self.recipient_id}"
+
+
+class DevicePushToken(models.Model):
+    class Platform(models.TextChoices):
+        ANDROID = "android", "Android"
+        IOS = "ios", "iOS"
+        WEB = "web", "Web"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="push_tokens",
+    )
+    token = models.CharField(max_length=255, unique=True)
+    platform = models.CharField(
+        max_length=16,
+        choices=Platform.choices,
+        default=Platform.ANDROID,
+    )
+    device_name = models.CharField(max_length=120, blank=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-updated_at",)
+        indexes = (models.Index(fields=("user", "is_active")),)
+
+    def __str__(self):
+        return f"{self.platform} token for {self.user_id}"
 
 
 class SavedListing(models.Model):

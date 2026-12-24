@@ -1,12 +1,15 @@
 from django.urls import path
 
 from .views import (
+    ConfirmAccountDeletionView,
+    DeleteAccountView,
     ForgotPasswordView,
     LoginView,
     LogoutView,
     MeView,
     RefreshView,
     RegisterView,
+    RequestAccountDeletionView,
     ResendVerificationView,
     ResetPasswordView,
     VerifyEmailView,
@@ -24,4 +27,7 @@ urlpatterns = [
     path("forgot-password/", ForgotPasswordView.as_view(), name="auth-forgot-password"),
     path("reset-password/", ResetPasswordView.as_view(), name="auth-reset-password"),
     path("me/", MeView.as_view(), name="auth-me"),
+    path("delete-account/", DeleteAccountView.as_view(), name="auth-delete-account"),
+    path("request-account-deletion/", RequestAccountDeletionView.as_view(), name="auth-request-deletion"),
+    path("confirm-account-deletion/", ConfirmAccountDeletionView.as_view(), name="auth-confirm-deletion"),
 ]

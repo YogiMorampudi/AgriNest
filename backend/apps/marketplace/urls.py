@@ -7,6 +7,7 @@ from .views import (
     AdminUserToggleView,
     ListingEnquiryViewSet,
     MarketplaceNotificationViewSet,
+    MarketplacePaymentConfigView,
     ProduceListingViewSet,
     ProduceOrderViewSet,
     RazorpayWebhookView,
@@ -22,6 +23,7 @@ urlpatterns = [
     path("admin/overview/", AdminMarketplaceOverviewView.as_view(), name="marketplace-admin-overview"),
     path("admin/reports/<uuid:report_id>/", AdminReportActionView.as_view(), name="marketplace-admin-report"),
     path("admin/users/<int:user_id>/", AdminUserToggleView.as_view(), name="marketplace-admin-user"),
+    path("payment-config/", MarketplacePaymentConfigView.as_view(), name="marketplace-payment-config"),
     path("payments/webhook/", RazorpayWebhookView.as_view(), name="marketplace-razorpay-webhook"),
     *router.urls,
 ]

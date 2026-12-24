@@ -1,9 +1,11 @@
+from django.utils import timezone
 from rest_framework import serializers
 
 from apps.core.uploads import validate_image_upload
 from apps.crops.models import Crop
 from apps.farms.models import Farm
 from .models import (
+    DevicePushToken,
     ListingEnquiry,
     ListingReport,
     MarketplaceNotification,
@@ -178,6 +180,10 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
     user_role = serializers.SerializerMethodField()
     allowed_next_statuses = serializers.SerializerMethodField()
     status_history = OrderStatusHistorySerializer(many=True, read_only=True)
+    pickup_otp = serializers.SerializerMethodField()
+    has_pickup_otp = serializers.SerializerMethodField()
+    listing_latitude = serializers.FloatField(source="listing.latitude", read_only=True)
+    listing_longitude = serializers.FloatField(source="listing.longitude", read_only=True)
 
     class Meta:
         model = ProduceOrder
@@ -187,6 +193,8 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "listing_title",
             "listing_unit",
             "listing_location",
+            "listing_latitude",
+            "listing_longitude",
             "listing_available_quantity",
             "buyer",
             "buyer_name",
@@ -217,6 +225,15 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "delivery_location",
             "contact_phone",
             "notes",
+            "pickup_date",
+            "pickup_time_slot",
+            "pickup_otp",
+            "has_pickup_otp",
+            "pickup_verified_at",
+            "refund_id",
+            "refund_amount",
+            "refund_reason",
+            "refunded_at",
             "allowed_next_statuses",
             "status_history",
             "approved_at",
@@ -234,6 +251,8 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "listing_title",
             "listing_unit",
             "listing_location",
+            "listing_latitude",
+            "listing_longitude",
             "listing_available_quantity",
             "buyer",
             "buyer_name",
@@ -259,6 +278,13 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
             "inventory_deducted",
             "rejection_reason",
             "status_note",
+            "pickup_otp",
+            "has_pickup_otp",
+            "pickup_verified_at",
+            "refund_id",
+            "refund_amount",
+            "refund_reason",
+            "refunded_at",
             "allowed_next_statuses",
             "status_history",
             "approved_at",
@@ -287,6 +313,38 @@ class ProduceOrderSerializer(serializers.ModelSerializer):
         if not request or not request.user.is_authenticated:
             return ""
         return "seller" if obj.seller_id == request.user.pk else "buyer"
+
+    def get_pickup_otp(self, obj):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return ""
+        if (
+            obj.buyer_id != request.user.pk
+            or obj.pickup_verified_at is not None
+            or obj.status in (
+                ProduceOrder.Status.REJECTED,
+                ProduceOrder.Status.CANCELLED,
+                ProduceOrder.Status.DELIVERED,
+            )
+        ):
+            return ""
+        return obj.pickup_otp or ""
+
+    def get_has_pickup_otp(self, obj):
+        return (
+            bool(obj.pickup_otp)
+            and obj.pickup_verified_at is None
+            and obj.status not in (
+                ProduceOrder.Status.REJECTED,
+                ProduceOrder.Status.CANCELLED,
+                ProduceOrder.Status.DELIVERED,
+            )
+        )
+
+    def validate_pickup_date(self, value):
+        if value is not None and value < timezone.localdate():
+            raise serializers.ValidationError("Pickup date cannot be in the past.")
+        return value
 
     def get_allowed_next_statuses(self, obj):
         request = self.context.get("request")
@@ -327,6 +385,28 @@ class PaymentFailedSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=300, required=False, allow_blank=True, default="Payment was cancelled or failed.")
 
 
+class VerifyPickupOtpSerializer(serializers.Serializer):
+    otp = serializers.RegexField(
+        regex=r"^\d{6}$",
+        error_messages={"invalid": "Enter a valid 6-digit pickup OTP."},
+    )
+
+
+class OrderRefundSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+    )
+    reason = serializers.CharField(
+        max_length=300,
+        required=False,
+        allow_blank=True,
+        default="Seller issued refund.",
+    )
+
+
 class MarketplaceNotificationSerializer(serializers.ModelSerializer):
     class Meta:
         model = MarketplaceNotification
@@ -342,10 +422,29 @@ class MarketplaceNotificationSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class DevicePushTokenSerializer(serializers.Serializer):
+    token = serializers.CharField(max_length=255, trim_whitespace=True)
+    platform = serializers.ChoiceField(
+        choices=DevicePushToken.Platform.choices,
+        default=DevicePushToken.Platform.ANDROID,
+    )
+    device_name = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+
+    def validate_token(self, value):
+        cleaned = value.strip()
+        if not (
+            (cleaned.startswith("ExponentPushToken[") or cleaned.startswith("ExpoPushToken["))
+            and cleaned.endswith("]")
+        ):
+            raise serializers.ValidationError("Invalid Expo push token format.")
+        return cleaned
+
+
 class ListingEnquirySerializer(serializers.ModelSerializer):
     listing_title = serializers.CharField(source="listing.title", read_only=True)
     sender_name = serializers.SerializerMethodField()
     recipient_name = serializers.SerializerMethodField()
+    is_recipient = serializers.SerializerMethodField()
 
     class Meta:
         model = ListingEnquiry
@@ -357,6 +456,7 @@ class ListingEnquirySerializer(serializers.ModelSerializer):
             "sender_name",
             "recipient",
             "recipient_name",
+            "is_recipient",
             "message",
             "reply",
             "replied_at",
@@ -369,6 +469,7 @@ class ListingEnquirySerializer(serializers.ModelSerializer):
             "sender_name",
             "recipient",
             "recipient_name",
+            "is_recipient",
             "reply",
             "replied_at",
             "created_at",
@@ -379,6 +480,10 @@ class ListingEnquirySerializer(serializers.ModelSerializer):
 
     def get_recipient_name(self, obj):
         return _user_display_name(obj.recipient)
+
+    def get_is_recipient(self, obj):
+        request = self.context.get("request")
+        return bool(request and request.user.is_authenticated and obj.recipient_id == request.user.pk)
 
 
 class ListingReportSerializer(serializers.ModelSerializer):

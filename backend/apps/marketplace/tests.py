@@ -487,6 +487,7 @@ class MarketplaceFlowTests(APITestCase):
             format="json",
         )
         self.assertEqual(enq.status_code, 201)
+        self.assertFalse(enq.data["is_recipient"])
         enq_id = enq.data["id"]
 
         # Seller replies
@@ -497,6 +498,7 @@ class MarketplaceFlowTests(APITestCase):
             format="json",
         )
         self.assertEqual(replied.status_code, 200)
+        self.assertTrue(replied.data["is_recipient"])
         self.assertEqual(replied.data["reply"], "Yes, from 7 AM.")
 
         # Buyer reports listing; non-admin blocked from admin overview
@@ -662,6 +664,53 @@ class MarketplaceFlowTests(APITestCase):
         # Duplicate payment blocked
         self.assertEqual(self.client.post(f"/api/v1/marketplace/orders/{order_id}/create-payment/").status_code, 400)
 
+        # Payment config endpoint reflects gateway + discount % without exposing secrets
+        cfg = self.client.get("/api/v1/marketplace/payment-config/")
+        self.assertEqual(cfg.status_code, 200)
+        self.assertTrue(cfg.data["online_upi_enabled"])
+        self.assertTrue(cfg.data["pay_at_pickup_enabled"])
+        self.assertEqual(cfg.data["advance_discount_percent"], "5.00")
+
+        # Duplicate order prevented when identical Idempotency-Key is retried
+        idem_headers = {"HTTP_IDEMPOTENCY_KEY": "cart-item-req-001"}
+        first_idem = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {"listing": listing_id, "quantity": "2.00", "payment_method": "online_upi"},
+            format="json",
+            **idem_headers,
+        )
+        self.assertEqual(first_idem.status_code, 201)
+        second_idem = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {"listing": listing_id, "quantity": "2.00", "payment_method": "online_upi"},
+            format="json",
+            **idem_headers,
+        )
+        self.assertEqual(second_idem.status_code, 200)
+        self.assertEqual(first_idem.data["id"], second_idem.data["id"])
+
+        # Replaying a verified Razorpay payment_id across a different order is blocked
+        with patch("apps.marketplace.views.create_razorpay_order", return_value={"id": "order_Replay456"}):
+            self.assertEqual(
+                self.client.post(f"/api/v1/marketplace/orders/{first_idem.data['id']}/create-payment/").status_code,
+                200,
+            )
+        replay_sig = hmac.new(
+            b"rzp_test_secret456",
+            b"order_Replay456|pay_Test999",
+            hashlib.sha256,
+        ).hexdigest()
+        replay = self.client.post(
+            f"/api/v1/marketplace/orders/{first_idem.data['id']}/verify-payment/",
+            {
+                "razorpay_order_id": "order_Replay456",
+                "razorpay_payment_id": "pay_Test999",
+                "razorpay_signature": replay_sig,
+            },
+            format="json",
+        )
+        self.assertEqual(replay.status_code, 400)
+
         # 2) Pay at Pickup flow (no advance discount)
         pickup_order = self.client.post(
             "/api/v1/marketplace/orders/",
@@ -698,3 +747,207 @@ class MarketplaceFlowTests(APITestCase):
 
         # Duplicate confirmation blocked
         self.assertEqual(self.client.post(f"/api/v1/marketplace/orders/{pickup_id}/confirm-pickup-payment/").status_code, 400)
+
+    @override_settings(
+        RAZORPAY_KEY_ID="rzp_test_key123",
+        RAZORPAY_KEY_SECRET="rzp_test_secret456",
+    )
+    def test_pickup_schedule_otp_verification_and_refund_flows(self):
+        from django.utils import timezone
+
+        self.client.force_authenticate(user=self.seller)
+        listing_res = self._create_listing(quantity_available="30.00", price_per_unit="100.00", min_order_quantity="1.00")
+        self.assertEqual(listing_res.status_code, 201)
+        listing_id = listing_res.data["id"]
+
+        # Past pickup date is rejected
+        self.client.force_authenticate(user=self.buyer)
+        yesterday = (timezone.localdate() - timedelta(days=1)).isoformat()
+        past_res = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {"listing": listing_id, "quantity": "2.00", "pickup_date": yesterday},
+            format="json",
+        )
+        self.assertEqual(past_res.status_code, 400)
+
+        # Future pickup date + slot accepted
+        tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+        order_res = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {
+                "listing": listing_id,
+                "quantity": "3.00",
+                "payment_method": "online_upi",
+                "pickup_date": tomorrow,
+                "pickup_time_slot": "09:00 AM - 12:00 PM",
+            },
+            format="json",
+        )
+        self.assertEqual(order_res.status_code, 201)
+        self.assertEqual(order_res.data["pickup_date"], tomorrow)
+        self.assertEqual(order_res.data["pickup_time_slot"], "09:00 AM - 12:00 PM")
+        self.assertEqual(order_res.data["pickup_otp"], "")
+        order_id = order_res.data["id"]
+
+        # Simulate paid online payment
+        ProduceOrder.objects.filter(pk=order_id).update(
+            payment_status=ProduceOrder.PaymentStatus.PAID,
+            razorpay_payment_id="pay_RefundTest1",
+            final_payable_amount=Decimal("300.00"),
+        )
+
+        # Seller accepts & marks ready -> 6-digit OTP auto-generated
+        self.client.force_authenticate(user=self.seller)
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/marketplace/orders/{order_id}/",
+                {"status": ProduceOrder.Status.ACCEPTED},
+                format="json",
+            ).status_code,
+            200,
+        )
+        ready_res = self.client.patch(
+            f"/api/v1/marketplace/orders/{order_id}/",
+            {"status": ProduceOrder.Status.READY},
+            format="json",
+        )
+        self.assertEqual(ready_res.status_code, 200)
+        # Seller MUST NOT see the buyer's pickup_otp
+        self.assertEqual(ready_res.data["pickup_otp"], "")
+        self.assertTrue(ready_res.data["has_pickup_otp"])
+
+        # Buyer sees the 6-digit OTP
+        self.client.force_authenticate(user=self.buyer)
+        buyer_order = self.client.get(f"/api/v1/marketplace/orders/{order_id}/")
+        self.assertEqual(buyer_order.status_code, 200)
+        otp = buyer_order.data["pickup_otp"]
+        self.assertRegex(otp, r"^\d{6}$")
+
+        # Buyer cannot verify OTP themselves
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/marketplace/orders/{order_id}/verify-pickup-otp/",
+                {"otp": otp},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+        # Seller 5 wrong attempts lock OTP, then regenerate issues a new OTP
+        self.client.force_authenticate(user=self.seller)
+        wrong_otp = "000000" if otp != "000000" else "111111"
+        for _ in range(5):
+            bad_try = self.client.post(
+                f"/api/v1/marketplace/orders/{order_id}/verify-pickup-otp/",
+                {"otp": wrong_otp},
+                format="json",
+            )
+            self.assertEqual(bad_try.status_code, 400)
+        locked_try = self.client.post(
+            f"/api/v1/marketplace/orders/{order_id}/verify-pickup-otp/",
+            {"otp": otp},
+            format="json",
+        )
+        self.assertEqual(locked_try.status_code, 429)
+
+        regen = self.client.post(f"/api/v1/marketplace/orders/{order_id}/regenerate-pickup-otp/")
+        self.assertEqual(regen.status_code, 200)
+
+        self.client.force_authenticate(user=self.buyer)
+        new_otp = self.client.get(f"/api/v1/marketplace/orders/{order_id}/").data["pickup_otp"]
+        self.assertRegex(new_otp, r"^\d{6}$")
+
+        # Seller verifies valid OTP -> order becomes DELIVERED & OTP cleared
+        self.client.force_authenticate(user=self.seller)
+        verified = self.client.post(
+            f"/api/v1/marketplace/orders/{order_id}/verify-pickup-otp/",
+            {"otp": new_otp},
+            format="json",
+        )
+        self.assertEqual(verified.status_code, 200)
+        self.assertEqual(verified.data["status"], ProduceOrder.Status.DELIVERED)
+        self.assertIsNotNone(verified.data["pickup_verified_at"])
+        self.assertFalse(verified.data["has_pickup_otp"])
+
+        # Buyer cannot issue refund
+        self.client.force_authenticate(user=self.buyer)
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/marketplace/orders/{order_id}/refund/",
+                {"reason": "Quality issue"},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+        # Seller issues Razorpay refund (mocked gateway)
+        self.client.force_authenticate(user=self.seller)
+        with patch(
+            "apps.marketplace.views.create_razorpay_refund",
+            return_value={"id": "rfnd_Test123", "status": "processed"},
+        ):
+            ref_res = self.client.post(
+                f"/api/v1/marketplace/orders/{order_id}/refund/",
+                {"reason": "Damaged crate"},
+                format="json",
+            )
+        self.assertEqual(ref_res.status_code, 200)
+        self.assertEqual(ref_res.data["payment_status"], ProduceOrder.PaymentStatus.REFUNDED)
+        self.assertEqual(ref_res.data["refund_id"], "rfnd_Test123")
+        self.assertEqual(ref_res.data["refund_amount"], "300.00")
+
+        # Duplicate refund blocked
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/marketplace/orders/{order_id}/refund/",
+                {"reason": "Again"},
+                format="json",
+            ).status_code,
+            400,
+        )
+
+    def test_device_push_token_registration_and_order_dispatch(self):
+        self.client.force_authenticate(user=self.seller)
+        listing_res = self._create_listing(quantity_available="20.00", price_per_unit="50.00", min_order_quantity="1.00")
+        self.assertEqual(listing_res.status_code, 201)
+        listing_id = listing_res.data["id"]
+
+        # Invalid token rejected
+        bad_tok = self.client.post(
+            "/api/v1/marketplace/notifications/register-device/",
+            {"token": "not-an-expo-token", "platform": "android"},
+            format="json",
+        )
+        self.assertEqual(bad_tok.status_code, 400)
+
+        # Valid Expo push token registered for seller
+        ok_tok = self.client.post(
+            "/api/v1/marketplace/notifications/register-device/",
+            {"token": "ExponentPushToken[seller-test-token-1]", "platform": "android", "device_name": "Pixel 8"},
+            format="json",
+        )
+        self.assertEqual(ok_tok.status_code, 201)
+
+        # Buyer places order -> seller push dispatched on commit
+        self.client.force_authenticate(user=self.buyer)
+        with patch("apps.marketplace.views.dispatch_expo_push", return_value=1) as mock_push:
+            with self.captureOnCommitCallbacks(execute=True):
+                order_res = self.client.post(
+                    "/api/v1/marketplace/orders/",
+                    {"listing": listing_id, "quantity": "2.00"},
+                    format="json",
+                )
+        self.assertEqual(order_res.status_code, 201)
+        mock_push.assert_called()
+        call_kwargs = mock_push.call_args.kwargs
+        self.assertEqual(call_kwargs["tokens"], ["ExponentPushToken[seller-test-token-1]"])
+        self.assertEqual(call_kwargs["title"], "New order request")
+
+        # Unregister disables token
+        self.client.force_authenticate(user=self.seller)
+        unreg = self.client.post(
+            "/api/v1/marketplace/notifications/unregister-device/",
+            {"token": "ExponentPushToken[seller-test-token-1]"},
+            format="json",
+        )
+        self.assertEqual(unreg.status_code, 200)
