@@ -133,6 +133,7 @@ class AccountProfileSerializer(serializers.ModelSerializer):
             "mobile_number",
             "country",
             "state",
+            "upi_id",
             "account_type",
             "role",
             "email_verified",
@@ -143,4 +144,15 @@ class AccountProfileSerializer(serializers.ModelSerializer):
         normalized = value.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
         if not re.fullmatch(r"\+?[1-9]\d{7,14}", normalized):
             raise serializers.ValidationError("Enter a valid phone number, including its country code.")
+        return normalized
+
+    def validate_upi_id(self, value):
+        from apps.marketplace.payments import validate_real_upi_id
+
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return ""
+        ok, normalized, reason = validate_real_upi_id(cleaned)
+        if not ok:
+            raise serializers.ValidationError(reason)
         return normalized

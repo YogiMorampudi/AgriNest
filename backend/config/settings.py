@@ -323,3 +323,6 @@ RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
 RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
 RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
 ADVANCE_PAYMENT_DISCOUNT_PERCENT = os.getenv("ADVANCE_PAYMENT_DISCOUNT_PERCENT", "0").strip()
+MERCHANT_UPI_ID = os.getenv("MERCHANT_UPI_ID", "").strip()
+MERCHANT_UPI_NAME = os.getenv("MERCHANT_UPI_NAME", "AgriNest").strip() or "AgriNest"
+MERCHANT_CATEGORY_CODE = os.getenv("MERCHANT_CATEGORY_CODE", "").strip()

@@ -44,7 +44,11 @@ from .payments import (
     create_razorpay_refund,
     fetch_razorpay_payment,
     get_advance_discount_percent,
+    get_merchant_category_code,
+    get_merchant_upi_config,
+    get_merchant_upi_issue,
     get_razorpay_config,
+    validate_real_upi_id,
     verify_razorpay_signature,
     verify_webhook_signature,
 )
@@ -701,9 +705,37 @@ class ProduceOrderViewSet(viewsets.ModelViewSet):
                 locked.payment_failure_reason = ""
                 locked.save(update_fields=("razorpay_order_id", "payment_failure_reason", "updated_at"))
 
+        merchant_upi_id, merchant_name = get_merchant_upi_config()
+        merchant_upi_err = get_merchant_upi_issue()
+        seller_profile = getattr(locked.seller, "account_profile", None)
+        raw_seller_upi = getattr(seller_profile, "upi_id", "") if seller_profile else ""
+        seller_ok, seller_upi_id, seller_upi_err = (
+            validate_real_upi_id(raw_seller_upi) if raw_seller_upi.strip() else (False, "", "")
+        )
+
+        effective_upi_id = merchant_upi_id or (seller_upi_id if seller_ok else "")
+        effective_payee_name = (
+            merchant_name if merchant_upi_id else _user_display_name(locked.seller)
+        )
+        upi_source = "merchant" if merchant_upi_id else ("seller" if seller_ok else "missing")
+        upi_config_issue = ""
+        if not effective_upi_id:
+            upi_config_issue = (
+                merchant_upi_err
+                or seller_upi_err
+                or "Seller or platform Merchant UPI ID (pa) is not configured yet."
+            )
+
         return Response({
             "key_id": key_id,
             "razorpay_order_id": razorpay_order_id,
+            "order_reference": razorpay_order_id,
+            "merchant_upi_id": effective_upi_id,
+            "seller_upi_id": seller_upi_id if seller_ok else "",
+            "upi_source": upi_source,
+            "upi_config_issue": upi_config_issue,
+            "merchant_name": effective_payee_name,
+            "merchant_category_code": get_merchant_category_code(),
             "amount_paise": amount_to_paise(final_payable),
             "currency": "INR",
             "amount": str(locked.total_price),
@@ -1129,8 +1161,16 @@ class MarketplacePaymentConfigView(APIView):
 
     def get(self, request):
         key_id, key_secret, _ = get_razorpay_config()
+        merchant_upi_id, merchant_name = get_merchant_upi_config()
+        merchant_upi_err = get_merchant_upi_issue()
+        online_upi_enabled = bool(key_id and key_secret)
         return Response({
-            "online_upi_enabled": bool(key_id and key_secret),
+            "online_upi_enabled": online_upi_enabled,
+            "direct_upi_enabled": bool(online_upi_enabled and merchant_upi_id),
+            "merchant_upi_id": merchant_upi_id,
+            "merchant_name": merchant_name,
+            "merchant_category_code": get_merchant_category_code(),
+            "upi_config_issue": merchant_upi_err,
             "pay_at_pickup_enabled": True,
             "advance_discount_percent": str(get_advance_discount_percent()),
         })

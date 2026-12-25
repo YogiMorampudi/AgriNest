@@ -26,6 +26,7 @@ class AccountProfile(models.Model):
     mobile_number = models.CharField(max_length=16)
     country = models.CharField(max_length=100)
     state = models.CharField(max_length=100)
+    upi_id = models.CharField(max_length=120, blank=True, default="")
     account_type = models.CharField(
         max_length=32,
         choices=AccountType.choices,

@@ -951,3 +951,99 @@ class MarketplaceFlowTests(APITestCase):
             format="json",
         )
         self.assertEqual(unreg.status_code, 200)
+
+    def test_payment_config_and_create_payment_guard_missing_credentials_and_expose_merchant_upi(self):
+        self.client.force_authenticate(user=self.seller)
+        listing_res = self._create_listing(quantity_available="20.00", price_per_unit="150.00", min_order_quantity="1.00")
+        self.assertEqual(listing_res.status_code, 201)
+        listing_id = listing_res.data["id"]
+
+        self.client.force_authenticate(user=self.buyer)
+        order_res = self.client.post(
+            "/api/v1/marketplace/orders/",
+            {"listing": listing_id, "quantity": "2.00", "payment_method": "online_upi"},
+            format="json",
+        )
+        self.assertEqual(order_res.status_code, 201)
+        order_id = order_res.data["id"]
+
+        # 1. Missing Razorpay credentials MUST return disabled config and HTTP 503 on create-payment
+        with override_settings(RAZORPAY_KEY_ID="", RAZORPAY_KEY_SECRET="", MERCHANT_UPI_ID=""):
+            cfg = self.client.get("/api/v1/marketplace/payment-config/")
+            self.assertEqual(cfg.status_code, 200)
+            self.assertFalse(cfg.data["online_upi_enabled"])
+            self.assertFalse(cfg.data["direct_upi_enabled"])
+            self.assertEqual(cfg.data["merchant_upi_id"], "")
+
+            init_fail = self.client.post(f"/api/v1/marketplace/orders/{order_id}/create-payment/")
+            self.assertEqual(init_fail.status_code, 503)
+            self.assertIn("RAZORPAY_KEY_ID", init_fail.data["detail"])
+            self.assertEqual(ProduceOrder.objects.get(pk=order_id).payment_status, ProduceOrder.PaymentStatus.PENDING)
+
+        # 2. Invalid VPA is rejected cleanly without fallback hardcoding
+        with override_settings(
+            RAZORPAY_KEY_ID="rzp_test_key123",
+            RAZORPAY_KEY_SECRET="rzp_test_secret456",
+            MERCHANT_UPI_ID="not-a-valid-vpa",
+            MERCHANT_UPI_NAME="AgriNest Farmers",
+        ):
+            cfg_bad_vpa = self.client.get("/api/v1/marketplace/payment-config/")
+            self.assertEqual(cfg_bad_vpa.status_code, 200)
+            self.assertTrue(cfg_bad_vpa.data["online_upi_enabled"])
+            self.assertFalse(cfg_bad_vpa.data["direct_upi_enabled"])
+            self.assertEqual(cfg_bad_vpa.data["merchant_upi_id"], "")
+
+        # 3. Configured Razorpay + Merchant UPI exposes dynamic order, VPA, name, and reference
+        with override_settings(
+            RAZORPAY_KEY_ID="rzp_test_key123",
+            RAZORPAY_KEY_SECRET="rzp_test_secret456",
+            MERCHANT_UPI_ID="agrinest.market@icici",
+            MERCHANT_UPI_NAME="AgriNest Fresh",
+            ADVANCE_PAYMENT_DISCOUNT_PERCENT="10",
+        ):
+            cfg_ok = self.client.get("/api/v1/marketplace/payment-config/")
+            self.assertEqual(cfg_ok.status_code, 200)
+            self.assertTrue(cfg_ok.data["online_upi_enabled"])
+            self.assertTrue(cfg_ok.data["direct_upi_enabled"])
+            self.assertEqual(cfg_ok.data["merchant_upi_id"], "agrinest.market@icici")
+            self.assertEqual(cfg_ok.data["merchant_name"], "AgriNest Fresh")
+
+            with patch("apps.marketplace.views.create_razorpay_order", return_value={"id": "order_DynUpi123"}):
+                init_ok = self.client.post(f"/api/v1/marketplace/orders/{order_id}/create-payment/")
+            self.assertEqual(init_ok.status_code, 200)
+            self.assertEqual(init_ok.data["merchant_upi_id"], "agrinest.market@icici")
+            self.assertEqual(init_ok.data["merchant_name"], "AgriNest Fresh")
+            self.assertEqual(init_ok.data["order_reference"], "order_DynUpi123")
+            self.assertEqual(init_ok.data["razorpay_order_id"], "order_DynUpi123")
+            self.assertEqual(init_ok.data["discount_amount"], "30.00")
+            self.assertEqual(init_ok.data["final_payable_amount"], "270.00")
+            # Initiating/returning from UPI intent does NOT mark order Paid
+            self.assertEqual(ProduceOrder.objects.get(pk=order_id).payment_status, ProduceOrder.PaymentStatus.PENDING)
+
+        # 4. Placeholder MERCHANT_UPI_ID is rejected cleanly and Seller's real UPI ID in Profile works
+        self.client.force_authenticate(user=self.seller)
+        bad_profile_vpa = self.client.patch("/api/v1/auth/me/", {"upi_id": "test@upi"}, format="json")
+        self.assertEqual(bad_profile_vpa.status_code, 400)
+        good_profile_vpa = self.client.patch("/api/v1/auth/me/", {"upi_id": "farmer.real@okicici"}, format="json")
+        self.assertEqual(good_profile_vpa.status_code, 200)
+        self.assertEqual(good_profile_vpa.data["upi_id"], "farmer.real@okicici")
+
+        self.client.force_authenticate(user=self.buyer)
+        with override_settings(
+            RAZORPAY_KEY_ID="rzp_test_key123",
+            RAZORPAY_KEY_SECRET="rzp_test_secret456",
+            MERCHANT_UPI_ID="merchant@upi",
+            MERCHANT_CATEGORY_CODE="5499",
+        ):
+            cfg_ph = self.client.get("/api/v1/marketplace/payment-config/")
+            self.assertEqual(cfg_ph.status_code, 200)
+            self.assertEqual(cfg_ph.data["merchant_upi_id"], "")
+            self.assertIn("Placeholder", cfg_ph.data["upi_config_issue"])
+
+            with patch("apps.marketplace.views.create_razorpay_order", return_value={"id": "order_DynUpi123"}):
+                init_seller = self.client.post(f"/api/v1/marketplace/orders/{order_id}/create-payment/")
+            self.assertEqual(init_seller.status_code, 200)
+            self.assertEqual(init_seller.data["merchant_upi_id"], "farmer.real@okicici")
+            self.assertEqual(init_seller.data["seller_upi_id"], "farmer.real@okicici")
+            self.assertEqual(init_seller.data["upi_source"], "seller")
+            self.assertEqual(init_seller.data["merchant_category_code"], "5499")

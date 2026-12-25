@@ -2,11 +2,52 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from django.conf import settings
+
+_UPI_VPA_RE = re.compile(r"^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}[a-zA-Z0-9.-]{0,62}$")
+_MCC_RE = re.compile(r"^\d{4}$")
+_PLACEHOLDER_UPI_PREFIXES = frozenset({
+    "test",
+    "example",
+    "demo",
+    "fake",
+    "dummy",
+    "sample",
+    "probe",
+    "placeholder",
+    "merchant",
+    "seller",
+    "buyer",
+    "user",
+    "upi",
+    "yourname",
+    "yourupi",
+    "abc",
+    "123",
+    "1234",
+    "12345",
+    "123456",
+})
+_PLACEHOLDER_UPI_EXACT = frozenset({
+    "merchant@upi",
+    "seller@upi",
+    "test@upi",
+    "example@upi",
+    "demo@upi",
+    "fake@upi",
+    "probe@upi",
+    "user@upi",
+    "upi@upi",
+    "name@okaxis",
+    "username@okicici",
+    "yourname@okaxis",
+    "agrinest@upi",
+})
 
 
 class PaymentGatewayError(Exception):
@@ -18,6 +59,69 @@ def get_razorpay_config():
     key_secret = (getattr(settings, "RAZORPAY_KEY_SECRET", "") or "").strip()
     webhook_secret = (getattr(settings, "RAZORPAY_WEBHOOK_SECRET", "") or "").strip()
     return key_id, key_secret, webhook_secret
+
+
+def is_placeholder_upi_id(upi_id: str) -> bool:
+    """Return True if a VPA matches common placeholder or test strings."""
+    normalized = (upi_id or "").strip().lower()
+    if not normalized or "@" not in normalized:
+        return False
+    if normalized in _PLACEHOLDER_UPI_EXACT:
+        return True
+    local, domain = normalized.split("@", 1)
+    if local in _PLACEHOLDER_UPI_PREFIXES:
+        return True
+    if domain in {"example", "test", "invalid", "placeholder"}:
+        return True
+    return False
+
+
+def is_valid_upi_id(upi_id: str) -> bool:
+    """Return True if upi_id conforms to standard NPCI VPA syntax and is not a placeholder."""
+    cleaned = (upi_id or "").strip()
+    if not cleaned or not _UPI_VPA_RE.match(cleaned):
+        return False
+    return not is_placeholder_upi_id(cleaned)
+
+
+def validate_real_upi_id(raw_vpa: str) -> tuple[bool, str, str]:
+    """
+    Validate a payee VPA. Returns (ok, normalized_vpa, error_reason).
+    Never returns placeholder or malformed VPAs as valid.
+    """
+    cleaned = (raw_vpa or "").strip().lower()
+    if not cleaned:
+        return False, "", "UPI ID is missing."
+    if not _UPI_VPA_RE.match(cleaned):
+        return False, "", "Enter a valid UPI ID (e.g. business@okicici or merchant@ybl)."
+    if is_placeholder_upi_id(cleaned):
+        return False, "", "Placeholder or test UPI IDs are not permitted. Configure a real active UPI ID."
+    return True, cleaned, ""
+
+
+def get_merchant_category_code() -> str:
+    """Return optional 4-digit NPCI MCC only when configured cleanly."""
+    raw = (getattr(settings, "MERCHANT_CATEGORY_CODE", "") or "").strip()
+    return raw if _MCC_RE.match(raw) else ""
+
+
+def get_merchant_upi_config() -> tuple[str, str]:
+    """Return configured (merchant_upi_id, merchant_name) without hardcoding any fallback VPA."""
+    raw_vpa = (getattr(settings, "MERCHANT_UPI_ID", "") or "").strip()
+    merchant_name = (getattr(settings, "MERCHANT_UPI_NAME", "AgriNest") or "AgriNest").strip() or "AgriNest"
+    ok, normalized, _ = validate_real_upi_id(raw_vpa)
+    if not ok:
+        return "", merchant_name
+    return normalized, merchant_name
+
+
+def get_merchant_upi_issue() -> str:
+    """Return validation message only when MERCHANT_UPI_ID env value is invalid or placeholder."""
+    raw_vpa = (getattr(settings, "MERCHANT_UPI_ID", "") or "").strip()
+    if not raw_vpa:
+        return ""
+    ok, _, reason = validate_real_upi_id(raw_vpa)
+    return "" if ok else reason
 
 
 def get_advance_discount_percent() -> Decimal:
