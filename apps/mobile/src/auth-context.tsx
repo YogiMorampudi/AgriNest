@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { restoreMobileSession, setSessionExpiredHandler, signOutMobile } from "./auth";
+import { unregisterCurrentPushToken } from "./notifications";
 import type { MobileProfile } from "./types";
 
 interface AuthContextValue {
@@ -53,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     try {
+      await unregisterCurrentPushToken();
       await signOutMobile();
     } finally {
       setProfile(null);

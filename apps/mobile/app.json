@@ -6,15 +6,27 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F2F7F3"
+    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.agrinest.mobile"
     },
     "android": {
       "package": "com.agrinest.mobile",
+      "versionCode": 1,
+      "permissions": [
+        "CAMERA",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "POST_NOTIFICATIONS"
+      ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#174B32",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -26,7 +38,28 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow AgriNest to access your gallery to upload produce photos.",
+          "cameraPermission": "Allow AgriNest to use your camera to capture produce photos.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow AgriNest to use your location to discover nearby produce and set pickup points."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#1D603C"
+        }
+      ],
+      "./plugins/withUpiQueries"
     ],
     "extra": {
       "router": {

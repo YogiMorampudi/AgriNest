@@ -152,6 +152,8 @@ export default function MarketplaceHome() {
   const [deliveryLocation, setDeliveryLocation] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [orderNotes, setOrderNotes] = useState("");
+  const [pickupDate, setPickupDate] = useState("");
+  const [pickupTimeSlot, setPickupTimeSlot] = useState("09:00 AM - 12:00 PM");
   const [paymentMethod, setPaymentMethod] = useState<"online_upi" | "pay_at_pickup">("online_upi");
   const [orderBusy, setOrderBusy] = useState(false);
   const [orderSuccess, setOrderSuccess] = useState("");
@@ -338,6 +340,8 @@ export default function MarketplaceHome() {
             contact_phone: contactPhone.trim(),
             notes: orderNotes.trim(),
             payment_method: paymentMethod,
+            ...(pickupDate ? { pickup_date: pickupDate } : {}),
+            ...(pickupDate && pickupTimeSlot ? { pickup_time_slot: pickupTimeSlot } : {}),
           }),
         },
       );
@@ -373,6 +377,8 @@ export default function MarketplaceHome() {
     const deliv = String(data.get("delivery_location") ?? "").trim();
     const phone = String(data.get("contact_phone") ?? "").trim();
     const method = String(data.get("payment_method") ?? "online_upi");
+    const pDate = String(data.get("pickup_date") ?? "").trim();
+    const pSlot = String(data.get("pickup_time_slot") ?? "").trim();
     try {
       for (const entry of cart) {
         await authRequest("/api/v1/marketplace/orders/", {
@@ -383,6 +389,8 @@ export default function MarketplaceHome() {
             delivery_location: deliv,
             contact_phone: phone,
             payment_method: method,
+            ...(pDate ? { pickup_date: pDate } : {}),
+            ...(pDate && pSlot ? { pickup_time_slot: pSlot } : {}),
           }),
         });
       }
@@ -937,6 +945,25 @@ export default function MarketplaceHome() {
                     <option value="pay_at_pickup">Pay at Pickup</option>
                   </select>
                 </label>
+                <div className="market-order-row">
+                  <label>
+                    Pickup date (optional)
+                    <input
+                      type="date"
+                      value={pickupDate}
+                      min={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => setPickupDate(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Pickup time slot
+                    <select value={pickupTimeSlot} onChange={(e) => setPickupTimeSlot(e.target.value)}>
+                      <option value="09:00 AM - 12:00 PM">09:00 AM - 12:00 PM</option>
+                      <option value="12:00 PM - 04:00 PM">12:00 PM - 04:00 PM</option>
+                      <option value="04:00 PM - 07:00 PM">04:00 PM - 07:00 PM</option>
+                    </select>
+                  </label>
+                </div>
                 <label>
                   Notes for seller (optional)
                   <textarea rows={2} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} maxLength={500} />
@@ -1023,6 +1050,20 @@ export default function MarketplaceHome() {
                         <option value="pay_at_pickup">Pay at Pickup</option>
                       </select>
                     </label>
+                    <div className="market-order-row">
+                      <label>
+                        Pickup date (optional)
+                        <input name="pickup_date" type="date" min={new Date().toISOString().slice(0, 10)} />
+                      </label>
+                      <label>
+                        Pickup time slot
+                        <select name="pickup_time_slot" defaultValue="09:00 AM - 12:00 PM">
+                          <option value="09:00 AM - 12:00 PM">09:00 AM - 12:00 PM</option>
+                          <option value="12:00 PM - 04:00 PM">12:00 PM - 04:00 PM</option>
+                          <option value="04:00 PM - 07:00 PM">04:00 PM - 07:00 PM</option>
+                        </select>
+                      </label>
+                    </div>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <strong>
                         Total: {currency.format(cart.reduce((s, c) => s + c.quantity * Number(c.listing.price_per_unit), 0))}

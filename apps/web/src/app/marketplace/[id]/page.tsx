@@ -57,6 +57,8 @@ function ListingDetailContent() {
   const [deliveryLocation, setDeliveryLocation] = useState("");
   const [contactPhone, setContactPhone] = useState("");
   const [orderNotes, setOrderNotes] = useState("");
+  const [pickupDate, setPickupDate] = useState("");
+  const [pickupTimeSlot, setPickupTimeSlot] = useState("09:00 AM - 12:00 PM");
   const [paymentMethod, setPaymentMethod] = useState<"online_upi" | "pay_at_pickup">("online_upi");
   const [orderBusy, setOrderBusy] = useState(false);
   const [orderMsg, setOrderMsg] = useState("");
@@ -148,6 +150,8 @@ function ListingDetailContent() {
           contact_phone: (contactPhone || user?.mobile_number || "").trim(),
           notes: orderNotes.trim(),
           payment_method: paymentMethod,
+          ...(pickupDate ? { pickup_date: pickupDate } : {}),
+          ...(pickupDate && pickupTimeSlot ? { pickup_time_slot: pickupTimeSlot } : {}),
         }),
       });
       setOrderMsg(
@@ -312,6 +316,25 @@ function ListingDetailContent() {
                       <option value="pay_at_pickup">Pay at Pickup</option>
                     </select>
                   </label>
+                  <div className="market-order-row">
+                    <label>
+                      Pickup date (optional)
+                      <input
+                        type="date"
+                        value={pickupDate}
+                        min={new Date().toISOString().slice(0, 10)}
+                        onChange={(e) => setPickupDate(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Pickup time slot
+                      <select value={pickupTimeSlot} onChange={(e) => setPickupTimeSlot(e.target.value)}>
+                        <option value="09:00 AM - 12:00 PM">09:00 AM - 12:00 PM</option>
+                        <option value="12:00 PM - 04:00 PM">12:00 PM - 04:00 PM</option>
+                        <option value="04:00 PM - 07:00 PM">04:00 PM - 07:00 PM</option>
+                      </select>
+                    </label>
+                  </div>
                   <label>
                     Notes
                     <textarea rows={2} value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} />

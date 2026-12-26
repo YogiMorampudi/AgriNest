@@ -68,6 +68,15 @@ interface OrderRecord {
   razorpay_payment_id?: string;
   payment_failure_reason?: string;
   paid_at?: string | null;
+  pickup_date?: string | null;
+  pickup_time_slot?: string;
+  pickup_otp?: string;
+  has_pickup_otp?: boolean;
+  pickup_verified_at?: string | null;
+  refund_id?: string;
+  refund_amount?: string;
+  refund_reason?: string;
+  refunded_at?: string | null;
   status: OrderStatus;
   status_label: string;
   rejection_reason?: string;
@@ -253,6 +262,7 @@ export default function MarketplacePanel({
   const [payBusy, setPayBusy] = useState(false);
   const [payError, setPayError] = useState("");
   const [selectedUpiApp, setSelectedUpiApp] = useState<UpiAppKey>("gpay");
+  const [otpInputs, setOtpInputs] = useState<Record<string, string>>({});
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -444,6 +454,66 @@ export default function MarketplacePanel({
       await loadAll();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not confirm payment received.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function verifyPickupOtp(orderId: string) {
+    const otp = (otpInputs[orderId] ?? "").trim();
+    if (!/^\d{6}$/.test(otp)) {
+      setError("Enter the 6-digit pickup OTP provided by the buyer.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await authRequest<OrderRecord>(`/api/v1/marketplace/orders/${orderId}/verify-pickup-otp/`, {
+        method: "POST",
+        body: JSON.stringify({ otp }),
+      });
+      setOtpInputs((prev) => ({ ...prev, [orderId]: "" }));
+      setNotice("Pickup OTP verified! Order marked as Delivered / Collected.");
+      await loadAll();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not verify pickup OTP.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function regeneratePickupOtp(orderId: string) {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await authRequest<OrderRecord>(`/api/v1/marketplace/orders/${orderId}/regenerate-pickup-otp/`, {
+        method: "POST",
+      });
+      setNotice("New pickup OTP issued to the buyer.");
+      await loadAll();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not regenerate pickup OTP.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function issueRefund(orderId: string) {
+    if (!window.confirm("Issue a full Razorpay refund for this paid online order?")) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await authRequest<OrderRecord>(`/api/v1/marketplace/orders/${orderId}/refund/`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "Seller issued refund." }),
+      });
+      setNotice("Refund initiated via Razorpay. Buyer has been notified.");
+      await loadAll();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not process refund.");
     } finally {
       setSaving(false);
     }
@@ -761,7 +831,47 @@ export default function MarketplacePanel({
                         <CheckCircle2 size={14} /> Confirm Payment Received
                       </GlassButton>
                     )}
+                  {order.payment_method === "online_upi" && order.payment_status === "paid" && (
+                    <GlassButton variant="quiet" onClick={() => void issueRefund(order.id)} disabled={saving}>
+                      Issue Refund
+                    </GlassButton>
+                  )}
                 </div>
+                {order.pickup_date && (
+                  <p className="order-note-inline">
+                    Scheduled pickup: <strong>{order.pickup_date}</strong>
+                    {order.pickup_time_slot ? ` · ${order.pickup_time_slot}` : ""}
+                  </p>
+                )}
+                {order.has_pickup_otp && !order.pickup_verified_at && (
+                  <div className="order-payment-row">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="6-digit buyer OTP"
+                      value={otpInputs[order.id] ?? ""}
+                      onChange={(e) => setOtpInputs((prev) => ({ ...prev, [order.id]: e.target.value }))}
+                      style={{ maxWidth: 160, padding: "6px 10px", borderRadius: 8, border: "1px solid var(--glass-border)" }}
+                    />
+                    <GlassButton onClick={() => void verifyPickupOtp(order.id)} disabled={saving}>
+                      Verify Pickup OTP
+                    </GlassButton>
+                    <GlassButton variant="quiet" onClick={() => void regeneratePickupOtp(order.id)} disabled={saving}>
+                      Regenerate OTP
+                    </GlassButton>
+                  </div>
+                )}
+                {order.pickup_verified_at && (
+                  <p className="order-note-inline">
+                    Pickup OTP verified &amp; collected on {formatDateTime(order.pickup_verified_at)}
+                  </p>
+                )}
+                {order.payment_status === "refunded" && order.refund_id && (
+                  <p className="order-note-inline">
+                    Refunded {currency.format(Number(order.refund_amount ?? 0))} · Ref: {order.refund_id}
+                  </p>
+                )}
                 {order.notes && <p className="order-note-inline">Buyer note: {order.notes}</p>}
                 {order.status === "rejected" && order.rejection_reason && (
                   <div className="order-rejection-box">
@@ -825,6 +935,7 @@ export default function MarketplacePanel({
                   )
                 ) : (
                   order.payment_status !== "paid"
+                  && order.payment_status !== "refunded"
                   && !["rejected", "cancelled"].includes(order.status) && (
                     <>
                       <GlassButton
@@ -872,6 +983,27 @@ export default function MarketplacePanel({
                 <p className="order-note-inline">
                   Paid on {formatDateTime(order.paid_at)}
                   {order.razorpay_payment_id ? ` · Ref: ${order.razorpay_payment_id}` : ""}
+                </p>
+              )}
+              {order.payment_status === "refunded" && order.refund_id && (
+                <p className="order-note-inline">
+                  Refunded {currency.format(Number(order.refund_amount ?? 0))} on {order.refunded_at ? formatDateTime(order.refunded_at) : "record"} · Ref: {order.refund_id}
+                </p>
+              )}
+              {order.pickup_date && (
+                <p className="order-note-inline">
+                  Pickup schedule: <strong>{order.pickup_date}</strong>
+                  {order.pickup_time_slot ? ` · ${order.pickup_time_slot}` : ""}
+                </p>
+              )}
+              {order.pickup_otp && !order.pickup_verified_at && (
+                <p className="order-note-inline">
+                  Your Pickup OTP (share with seller on collection): <strong style={{ letterSpacing: 2 }}>{order.pickup_otp}</strong>
+                </p>
+              )}
+              {order.pickup_verified_at && (
+                <p className="order-note-inline">
+                  Collected &amp; OTP verified on {formatDateTime(order.pickup_verified_at)}
                 </p>
               )}
               {order.payment_status === "failed" && order.payment_failure_reason && (

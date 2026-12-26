@@ -1,4 +1,5 @@
 import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
 import type { MobileProfile } from "./types";
 
 export type { MobileProfile };
@@ -123,6 +124,17 @@ async function csrfHeader(forceRefresh = false): Promise<string> {
   return csrfPromise;
 }
 
+function isSecurityTokenRejection(detail: string): boolean {
+  const lower = detail.toLowerCase();
+  return lower.includes("csrf") || lower.includes("security token");
+}
+
+function attachNativeMobileOriginHeaders(headers: Headers) {
+  if (Platform.OS !== "web" && !headers.has("Referer")) {
+    headers.set("Referer", `${apiBase}/`);
+  }
+}
+
 async function send<T>(
   path: string,
   init: RequestInit = {},
@@ -141,6 +153,7 @@ async function send<T>(
   const needsCsrf = !["GET", "HEAD", "OPTIONS"].includes(method);
   if (needsCsrf) {
     headers.set("X-CSRFToken", await csrfHeader());
+    attachNativeMobileOriginHeaders(headers);
   }
 
   let response: Response;
@@ -159,7 +172,7 @@ async function send<T>(
 
   if (response.status === 403 && needsCsrf && csrfRetry) {
     const detail = (data as { detail?: string } | null)?.detail ?? "";
-    if (detail.toLowerCase().includes("csrf")) {
+    if (isSecurityTokenRejection(detail)) {
       await csrfHeader(true);
       return send<T>(path, init, authenticated, false);
     }
@@ -216,6 +229,103 @@ export async function mobileRequest<T>(path: string, init: RequestInit = {}, ret
     throw new AuthApiError(parsed.message, first.response.status, parsed.fields);
   }
   return first.data as T;
+}
+
+export async function mobileRequestText(path: string, retry = true): Promise<string> {
+  const headers = new Headers();
+  if (accessToken) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${path}`, {
+      method: "GET",
+      headers,
+      credentials: "include",
+    });
+  } catch {
+    throw new AuthApiError("Network request failed. Check your connection and server URL.", 0);
+  }
+  if (response.status === 401 && retry) {
+    if (await refreshAccess()) {
+      return mobileRequestText(path, false);
+    }
+    sessionExpiredHandler?.();
+    throw new AuthApiError("Your session expired. Please sign in again.", 401);
+  }
+  if (!response.ok) {
+    throw new AuthApiError("Could not download file.", response.status);
+  }
+  return response.text();
+}
+
+export async function mobileUploadWithProgress<T>(
+  path: string,
+  formData: FormData,
+  onProgress?: (percent: number) => void,
+  method: "POST" | "PATCH" = "POST",
+  retry = true,
+  csrfRetry = true,
+): Promise<T> {
+  const csrf = await csrfHeader();
+  const result = await new Promise<{ status: number; data: unknown }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, `${apiBase}${path}`);
+    xhr.timeout = 45_000;
+    xhr.withCredentials = true;
+    if (accessToken) {
+      xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+    }
+    xhr.setRequestHeader("X-CSRFToken", csrf);
+    if (Platform.OS !== "web") {
+      xhr.setRequestHeader("Referer", `${apiBase}/`);
+    }
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let parsed: unknown = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        parsed = null;
+      }
+      resolve({ status: xhr.status, data: parsed });
+    };
+    xhr.ontimeout = () => {
+      reject(new AuthApiError("Upload timed out. Check your connection and try again.", 0));
+    };
+    xhr.onerror = () => {
+      reject(new AuthApiError("Network upload failed. Check your connection.", 0));
+    };
+    xhr.send(formData);
+  });
+
+  if (result.status === 403 && csrfRetry) {
+    const detail = (result.data as { detail?: string } | null)?.detail ?? "";
+    if (isSecurityTokenRejection(detail)) {
+      await csrfHeader(true);
+      return mobileUploadWithProgress<T>(path, formData, onProgress, method, retry, false);
+    }
+  }
+  if (result.status === 401 && retry) {
+    if (await refreshAccess()) {
+      return mobileUploadWithProgress<T>(path, formData, onProgress, method, false, csrfRetry);
+    }
+    sessionExpiredHandler?.();
+    throw new AuthApiError("Your session expired. Please sign in again.", 401);
+  }
+  if (result.status < 200 || result.status >= 300) {
+    const parsed = parseErrors(result.data, "Upload could not be completed.");
+    throw new AuthApiError(parsed.message, result.status, parsed.fields);
+  }
+  return result.data as T;
+}
+
+export function getAccessToken(): string | null {
+  return accessToken;
 }
 
 export async function signInMobile(email: string, password: string): Promise<MobileProfile> {
@@ -363,6 +473,7 @@ export async function updateProfileMobile(input: {
   mobile_number?: string;
   country?: string;
   state?: string;
+  upi_id?: string;
 }): Promise<MobileProfile> {
   return mobileRequest<MobileProfile>("/api/v1/auth/me/", {
     method: "PATCH",
@@ -370,6 +481,9 @@ export async function updateProfileMobile(input: {
       ...input,
       ...(input.mobile_number !== undefined
         ? { mobile_number: normalizeMobileNumber(input.mobile_number) }
+        : {}),
+      ...(input.upi_id !== undefined
+        ? { upi_id: input.upi_id.trim().toLowerCase() }
         : {}),
     }),
   });
@@ -395,4 +509,18 @@ export async function signOutMobile() {
     csrfToken = null;
     await SecureStore.deleteItemAsync(refreshKey);
   }
+}
+
+export async function deleteAccountMobile(
+  password: string,
+  confirmation: string,
+): Promise<{ detail: string }> {
+  const data = await mobileRequest<{ detail: string }>("/api/v1/auth/delete-account/", {
+    method: "POST",
+    body: JSON.stringify({ password, confirmation }),
+  });
+  accessToken = null;
+  csrfToken = null;
+  await SecureStore.deleteItemAsync(refreshKey);
+  return data;
 }

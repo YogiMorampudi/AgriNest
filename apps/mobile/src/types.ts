@@ -6,6 +6,7 @@ export interface MobileProfile {
   mobile_number?: string;
   country?: string;
   state?: string;
+  upi_id?: string;
   account_type?: "farmer" | "farm_manager" | "agricultural_business" | string;
 }
 
@@ -14,6 +15,12 @@ export interface PaginatedResponse<T> {
   next: string | null;
   previous: string | null;
   results: T[];
+}
+
+export interface SelectedUploadFile {
+  uri: string;
+  name: string;
+  type: string;
 }
 
 export interface Farm {
@@ -96,6 +103,8 @@ export interface FarmSummary {
   active_crop_count: number;
   total_plants: number;
   status_counts: Record<string, number>;
+  category_distribution?: { key: string; name: string; value: number; acres: string }[];
+  growth_stage_counts?: { key: string; name: string; value: number }[];
   monthly_activity_trend: { label: string; activities: number; cost: number }[];
   recent_activities: {
     id: string;
@@ -149,10 +158,34 @@ export interface CropPayload {
   category?: string;
   variety?: string;
   area_acres: string;
+  plant_count?: number | null;
   planted_on?: string | null;
   expected_harvest_on?: string | null;
   status?: string;
   growth_stage?: string;
+  notes?: string;
+}
+
+export interface CropStageLog {
+  id: string;
+  crop: string;
+  stage: string;
+  stage_label: string;
+  observed_on: string;
+  plant_count: number | null;
+  health_status: "healthy" | "watch" | "stressed" | "diseased" | string;
+  health_status_label: string;
+  notes: string;
+  has_photo: boolean;
+  recorded_by_name: string;
+  created_at: string;
+}
+
+export interface CropStageLogPayload {
+  stage: string;
+  observed_on: string;
+  plant_count?: number | null;
+  health_status: string;
   notes?: string;
 }
 
@@ -197,14 +230,61 @@ export interface InventoryItemPayload {
   notes?: string;
 }
 
+export interface StockTransaction {
+  id: string;
+  item: string;
+  item_name: string;
+  unit: string;
+  farm: string;
+  farm_name: string;
+  crop: string | null;
+  crop_name: string;
+  transaction_type: "purchase" | "usage" | "return" | "waste" | string;
+  transaction_type_label: string;
+  quantity: string;
+  unit_price: string | null;
+  supplier: string;
+  performed_on: string;
+  notes: string;
+  recorded_by_name: string;
+  created_at: string;
+}
+
+export interface StockTransactionPayload {
+  transaction_type: "purchase" | "usage" | "return" | "waste";
+  quantity: string;
+  crop?: string | null;
+  unit_price?: string | null;
+  supplier?: string;
+  performed_on: string;
+  notes?: string;
+}
+
 export interface InventoryReport {
-  total_items?: number;
-  low_stock_count?: number;
-  expired_count?: number;
-  expiring_soon_count?: number;
-  total_stock_value?: string;
-  categories?: { category: string; label: string; count: number; total_value?: string }[];
-  [key: string]: unknown;
+  total_items: number;
+  total_value: string;
+  low_stock_count: number;
+  expired_count: number;
+  expiring_soon_count: number;
+  purchase_spend_30d: string;
+  usage_count_30d: number;
+  by_category: { key: string; name: string; count: number; value: string }[];
+  low_stock_items: {
+    id: string;
+    name: string;
+    farm_name: string;
+    quantity: string;
+    reorder_level: string;
+    unit: string;
+  }[];
+  expiring_items: {
+    id: string;
+    name: string;
+    farm_name: string;
+    expiry_date: string;
+    expiry_status: string;
+  }[];
+  recent_transactions: StockTransaction[];
 }
 
 export interface ProduceListing {
@@ -227,7 +307,7 @@ export interface ProduceListing {
   quantity_available: string;
   min_order_quantity: string;
   is_organic: boolean;
-  availability_status: "available" | "low_stock" | "sold_out" | string;
+  availability_status: "available" | "low_stock" | "sold_out" | "paused" | string;
   availability_status_label: string;
   available_from: string | null;
   location_name: string;
@@ -235,6 +315,8 @@ export interface ProduceListing {
   state: string;
   country: string;
   postal_code: string;
+  latitude?: number | null;
+  longitude?: number | null;
   distance_km: number | null;
   has_photo: boolean;
   created_at: string;
@@ -251,9 +333,15 @@ export interface ProduceListingPayload {
   quantity_available: string;
   min_order_quantity?: string;
   is_organic?: boolean;
+  availability_status?: string;
+  available_from?: string | null;
   location_name?: string;
   district?: string;
   state?: string;
+  country?: string;
+  postal_code?: string;
+  latitude?: number | null;
+  longitude?: number | null;
   farm?: string | null;
   crop?: string | null;
 }
@@ -269,7 +357,7 @@ export interface ListingContact {
 }
 
 export interface OrderStatusHistory {
-  id: number;
+  id: string;
   from_status: string;
   to_status: string;
   to_status_label: string;
@@ -284,6 +372,8 @@ export interface ProduceOrder {
   listing_title: string;
   listing_unit: string;
   listing_location: string;
+  listing_latitude?: number | null;
+  listing_longitude?: number | null;
   listing_available_quantity: string;
   buyer: number;
   buyer_name: string;
@@ -300,7 +390,7 @@ export interface ProduceOrder {
   final_payable_amount: string;
   payment_method: "online_upi" | "pay_at_pickup" | string;
   payment_method_label: string;
-  payment_status: "pending" | "paid" | "failed" | string;
+  payment_status: "pending" | "paid" | "failed" | "refunded" | string;
   payment_status_label: string;
   razorpay_order_id: string;
   razorpay_payment_id: string;
@@ -314,8 +404,24 @@ export interface ProduceOrder {
   delivery_location: string;
   contact_phone: string;
   notes: string;
+  pickup_date?: string | null;
+  pickup_time_slot?: string;
+  pickup_otp?: string;
+  has_pickup_otp?: boolean;
+  pickup_verified_at?: string | null;
+  refund_id?: string;
+  refund_amount?: string;
+  refund_reason?: string;
+  refunded_at?: string | null;
   allowed_next_statuses: string[];
   status_history: OrderStatusHistory[];
+  approved_at?: string | null;
+  rejected_at?: string | null;
+  processing_at?: string | null;
+  ready_at?: string | null;
+  shipped_at?: string | null;
+  delivered_at?: string | null;
+  cancelled_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -327,11 +433,20 @@ export interface CreateOrderPayload {
   delivery_location?: string;
   contact_phone?: string;
   notes?: string;
+  pickup_date?: string;
+  pickup_time_slot?: string;
 }
 
 export interface PaymentIntentResponse {
   key_id: string;
   razorpay_order_id: string;
+  order_reference?: string;
+  merchant_upi_id?: string;
+  seller_upi_id?: string;
+  upi_source?: string;
+  upi_config_issue?: string;
+  merchant_name?: string;
+  merchant_category_code?: string;
   amount_paise: number;
   currency: string;
   amount: string;
@@ -345,12 +460,81 @@ export interface PaymentIntentResponse {
   contact_phone: string;
 }
 
+export interface MarketplacePaymentConfig {
+  online_upi_enabled: boolean;
+  direct_upi_enabled?: boolean;
+  merchant_upi_id?: string;
+  merchant_name?: string;
+  merchant_category_code?: string;
+  upi_config_issue?: string;
+  pay_at_pickup_enabled: boolean;
+  advance_discount_percent: string;
+}
+
 export interface MarketplaceNotification {
-  id: number;
+  id: string;
   order: string | null;
   notification_type: string;
   title: string;
   message: string;
   is_read: boolean;
   created_at: string;
+}
+
+export interface NotificationFeed {
+  count: number;
+  unread_count: number;
+  results: MarketplaceNotification[];
+}
+
+export interface ListingEnquiry {
+  id: string;
+  listing: string;
+  listing_title: string;
+  sender: number;
+  sender_name: string;
+  recipient: number;
+  recipient_name: string;
+  is_recipient?: boolean;
+  message: string;
+  reply: string;
+  replied_at: string | null;
+  created_at: string;
+}
+
+export interface ListingReport {
+  id: string;
+  listing: string;
+  listing_title: string;
+  reporter: number;
+  reporter_name: string;
+  reason: string;
+  details: string;
+  status: "open" | "dismissed" | "actioned" | string;
+  status_label: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminMarketplaceOverview {
+  stats: {
+    total_users: number;
+    total_listings: number;
+    active_listings: number;
+    total_orders: number;
+    gross_order_volume: string;
+    open_reports: number;
+  };
+  categories: { key: string; name: string; count: number }[];
+  reports: ListingReport[];
+  users: {
+    id: number;
+    email: string;
+    full_name: string;
+    role: string;
+    email_verified: boolean;
+    is_active: boolean;
+    date_joined: string;
+  }[];
+  recent_orders: ProduceOrder[];
 }
